@@ -1,0 +1,174 @@
+package ui
+
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf16"
+	"unicode/utf8"
+
+	db "PushMe/internal/models"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+var avatarPalette = []string{
+	"#EC407A", "#D81B60", "#C2185B",
+	"#AB47BC", "#8E24AA", "#7B1FA2",
+	"#42A5F5", "#1E88E5", "#1976D2", "#0097A7",
+	"#66BB6A", "#43A047", "#388E3C", "#00897B",
+	"#FFA726", "#FB8C00", "#F57C00",
+	"#7E57C2", "#26C6DA", "#26A69A", "#9CCC65", "#FFCA28", "#8D6E63",
+	"#5C6BC0", "#EF5350", "#78909C", "#7CB342", "#FFB300", "#546E7A",
+}
+
+func avatarColor(user string) s.Color {
+	units := utf16.Encode([]rune(user))
+	var hash int32
+	for i, c := range units {
+		hash = int32(c) + ((hash << 5) - hash) + int32(i*31)
+		hash &= 0x7FFFFFFF
+	}
+	idx := int(hash) % len(avatarPalette)
+	if idx < 0 {
+		idx = -idx
+	}
+	return s.Hex(avatarPalette[idx])
+}
+
+func avatarDisplay(user, face string) (string, int) {
+	text := ""
+	if face != "" && !strings.HasPrefix(face, "http") {
+		text = face
+	} else {
+		r, _ := utf8.DecodeRuneInString(user)
+		if r != utf8.RuneError {
+			text = string(r)
+		}
+	}
+	n := utf8.RuneCountInString(text)
+	size := 17
+	if n > 4 {
+		size = 6
+	} else if n > 1 {
+		size = 9
+	}
+	return text, size
+}
+
+func avatarView(user, face string, size float32) ui.Element {
+	text, fontSize := avatarDisplay(user, face)
+	if size != 42 {
+		fontSize = int(float64(fontSize) * float64(size) / 42)
+		if fontSize < 5 {
+			fontSize = 5
+		}
+	}
+	return ui.Box().Style(
+		s.Width(size), s.Height(size), s.Radius(size/2), s.Background(avatarColor(user)),
+		s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip),
+	).Children(func() {
+		if strings.HasPrefix(face, "http://") || strings.HasPrefix(face, "https://") {
+			ui.Show(func() bool {
+				avatarImages.version.Get()
+				return avatarSource(face) != nil
+			}, func() {
+				ui.Image(func() ui.ImageSource {
+					avatarImages.version.Get()
+					return avatarSource(face)
+				}).Style(s.Width(size), s.Height(size), s.Radius(size/2))
+			})
+		}
+		ui.Text(text).Style(s.FontSize(fontSize), s.TextColor(s.Hex("#FFFFFF")), s.TextAlign(s.Center), s.LineHeight(1))
+	})
+}
+
+func floatingCircle(icon, tooltip string, onClick func()) ui.Element {
+	return ui.Box().Focusable().Role(ui.RoleButton).Label(tooltip).Tooltip(tooltip).
+		Style(s.Width(42), s.Height(42), s.Radius(21), s.Background(primaryColor),
+			s.Align(s.Center), s.Justify(s.Center), s.Shadow(s.BoxShadow{X: 1, Y: 2, Blur: 6, Color: s.RGBA(0, 0, 0, 0.10)}),
+			s.Hover(s.Opacity(0.8)),
+			// Only pose and opacity change here. The dock is bottom-anchored:
+			// layout must keep the existing bottom button in place while the
+			// two buttons above it rise into their own slots.
+			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 300 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
+			s.Enter(s.Opacity(0), s.Y(16)), s.Exit(s.Opacity(0), s.Y(16))).
+		OnClick(onClick).Children(func() {
+		ui.Image(func() ui.ImageSource { return nativeIcon(icon) }).Style(s.Width(20), s.Height(20))
+	})
+}
+
+func floatingCount(count int) ui.Element {
+	return ui.Box().Style(
+		s.Width(42), s.Height(42), s.Radius(21), s.Background(primaryColor),
+		s.Align(s.Center), s.Justify(s.Center), s.Shadow(s.BoxShadow{X: 1, Y: 2, Blur: 6, Color: s.RGBA(0, 0, 0, 0.10)}),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 300 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
+		s.Enter(s.Opacity(0), s.Y(16)), s.Exit(s.Opacity(0), s.Y(16)),
+	).Children(func() {
+		ui.Text(fmt.Sprintf("%d条\n消息", count)).Style(s.FontSize(10), s.LineHeight(1.15), s.TextAlign(s.Center), s.TextColor(s.Hex("#FFFFFF")))
+	})
+}
+
+// floatingDockStyle mirrors .float-tools: an absolute bottom-right column
+// that fades in over 500 ms. Its optional children fade/slide over 300 ms.
+func floatingDockStyle(right, bottom float32) s.Attr {
+	return s.Of(
+		s.Position(s.Absolute), s.Right(right), s.Bottom(bottom), s.Width(42), s.Gap(8), s.Align(s.Center),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 500 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
+		s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)),
+	)
+}
+
+func shortDate(input string) string {
+	input = strings.TrimSpace(input)
+	if input == "" {
+		return ""
+	}
+	layouts := []string{
+		"2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02",
+		"2006/01/02 15:04:05", "2006/01/02 15:04", "2006/01/02",
+		time.RFC3339, "2006-01-02T15:04:05",
+	}
+	var parsed time.Time
+	var ok bool
+	for _, layout := range layouts {
+		if t, err := time.ParseInLocation(layout, input, time.Local); err == nil {
+			parsed, ok = t, true
+			break
+		}
+	}
+	if !ok {
+		return input
+	}
+	now := time.Now()
+	if parsed.Year() == now.Year() && parsed.Month() == now.Month() && parsed.Day() == now.Day() {
+		return parsed.Format("15:04")
+	}
+	if parsed.Year() == now.Year() {
+		return fmt.Sprintf("%d月%d日", parsed.Month(), parsed.Day())
+	}
+	return parsed.Format("2006-01-02")
+}
+
+var markdownEmphasis = regexp.MustCompile(`[#*_` + "`" + `>]+`)
+
+func previewText(m db.Msg) string {
+	if m.Content == "" {
+		return ""
+	}
+	content := m.Content
+	if m.Type == "html" {
+		content = scriptStyle.ReplaceAllString(content, "")
+		content = htmlTags.ReplaceAllString(content, "")
+	} else if m.Type == "markdown" || m.Type == "markdata" || m.Type == "note" || m.Type == "data" {
+		content = scriptStyle.ReplaceAllString(content, "")
+		content = htmlTags.ReplaceAllString(content, "")
+		content = markdownEmphasis.ReplaceAllString(content, "")
+	}
+	return strings.TrimSpace(spaces.ReplaceAllString(content, " "))
+}
+
+func idString(id uint) string { return strconv.FormatUint(uint64(id), 10) }

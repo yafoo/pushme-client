@@ -67,16 +67,27 @@ type Plugin struct {
 var Db *gorm.DB
 var err error
 
-func InitDb(dbPath string) {
+func InitDb(dbPath string) error {
 	Db, err = gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
 	if err != nil {
-		panic("failed to connect database " + err.Error())
+		return err
 	}
-	Db.AutoMigrate(&Msg{})
-	Db.AutoMigrate(&Plugin{})
+	sqlDB, err := Db.DB()
+	if err != nil {
+		return err
+	}
+	// A single connection avoids SQLite writer contention and keeps the idle
+	// footprint predictable. All ingestion writes are serialized by core.
+	sqlDB.SetMaxOpenConns(1)
+	_ = Db.Exec("PRAGMA journal_mode=WAL").Error
+	_ = Db.Exec("PRAGMA busy_timeout=5000").Error
+	if err := Db.AutoMigrate(&Msg{}, &Plugin{}); err != nil {
+		return err
+	}
 
 	// 迁移存量数据：回填 user/face 字段
 	MigrateUserField()
+	return nil
 }
 
 // MigrateUserField 为存量消息解析 theme/user/face，清理标题中的标记

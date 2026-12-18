@@ -1,118 +1,44 @@
 package main
 
 import (
-	"PushMe/constant"
-	"PushMe/internal/api"
-	"PushMe/internal/services"
-	"PushMe/internal/setting"
-	"PushMe/internal/utils"
-	"embed"
-	_ "embed"
+	"context"
 	"log"
-	"runtime"
 
-	"github.com/wailsapp/wails/v3/pkg/application"
-	"github.com/wailsapp/wails/v3/pkg/events"
-	"github.com/wailsapp/wails/v3/pkg/icons"
+	"PushMe/constant"
+	"PushMe/internal/core"
+	db "PushMe/internal/models"
+	"PushMe/internal/setting"
+	"PushMe/internal/ui"
+
+	"github.com/egoist/mygo"
 )
 
-// Wails uses Go's `embed` package to embed the frontend files into the binary.
-// Any files in the frontend/dist folder will be embedded into the binary and
-// made available to the frontend.
-// See https://pkg.go.dev/embed for more information.
-
-//go:embed all:frontend/dist
-var assets embed.FS
-
-func init() {
-	if setting.Setting.Api.Enable {
-		go api.Start()
-	}
-}
-
-// main function serves as the application's entry point. It initializes the application, creates a window,
-// and starts a goroutine that emits a time-based event every second. It subsequently runs the application and
-// logs any error that might occur.
 func main() {
-
-	// Create a new Wails application by providing the necessary options.
-	// Variables 'Name' and 'Description' are for application metadata.
-	// 'Assets' configures the asset server with the 'FS' variable pointing to the frontend files.
-	// 'Bind' is a list of Go struct instances. The frontend has access to the methods of these instances.
-	// 'Mac' options tailor the application when running an macOS.
-	app := application.New(application.Options{
-		Name:        constant.AppName,
-		Description: constant.AppDescription,
-		Services: []application.Service{
-			application.NewService(services.Notifier),
-			application.NewService(&services.UtilsService{}),
-			application.NewService(&services.SettingService{}),
-			application.NewService(&services.AppService{}),
-			application.NewService(&services.MessageService{}),
-			application.NewService(&services.PluginService{}),
-		},
-		Assets: application.AssetOptions{
-			Handler: application.AssetFileServerFS(assets),
-		},
-		Mac: application.MacOptions{
-			ApplicationShouldTerminateAfterLastWindowClosed: true,
-		},
-	})
-
-	// Create a new window with the necessary options.
-	// 'Title' is the title of the window.
-	// 'Mac' options tailor the window when running on macOS.
-	// 'BackgroundColour' is the background colour of the window.
-	// 'URL' is the URL that will be loaded into the webview.
-	windowShowing := true
-	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title: constant.AppName,
-		Mac: application.MacWindow{
-			InvisibleTitleBarHeight: 50,
-			Backdrop:                application.MacBackdropTranslucent,
-			TitleBar:                application.MacTitleBarHiddenInset,
-		},
-		BackgroundColour: application.NewRGB(255, 255, 255),
-		URL:              "/",
-		Width:            constant.WindowWidth,
-		Height:           constant.WindowHeight,
-		Hidden:           false,
-	})
-	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		windowShowing = false
-		window.Hide()
-		e.Cancel()
-	})
-
-	systemTray := app.SystemTray.New()
-	menu := app.NewMenu()
-	menu.Add("Quit").OnClick(func(data *application.Context) {
-		app.Quit()
-	})
-	systemTray.SetMenu(menu)
-	systemTray.SetTooltip(constant.AppName)
-
-	if runtime.GOOS == "darwin" {
-		systemTray.SetTemplateIcon(icons.SystrayMacTemplate)
+	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+	if !mygo.App.RequestSingleInstanceLock() {
+		return
 	}
-
-	systemTray.OnClick(func() {
-		if windowShowing {
-			window.Hide()
-		} else {
-			window.Show()
-		}
-		windowShowing = !windowShowing
-	})
-
-	// 迁移存量用户的开机启动设置
-	utils.MigrateAutostart()
-
-	// Run the application. This blocks until the application has been exited.
-	err := app.Run()
-
-	// If an error occurred while running the application, log it and exit.
+	if err := db.InitDb(constant.DbPath); err != nil {
+		log.Fatalf("初始化数据库失败: %v", err)
+	}
+	store, err := setting.NewStore(constant.SettingPath)
 	if err != nil {
-		log.Fatal(err)
+		log.Fatalf("加载设置失败: %v", err)
+	}
+	c, err := core.New(store)
+	if err != nil {
+		log.Fatalf("初始化消息核心失败: %v", err)
+	}
+	a := ui.New(c, store)
+	a.Install()
+	c.Start(context.Background())
+
+	runErr := mygo.App.Run()
+	c.Close()
+	if sqlDB, err := db.Db.DB(); err == nil {
+		_ = sqlDB.Close()
+	}
+	if runErr != nil {
+		log.Fatal(runErr)
 	}
 }

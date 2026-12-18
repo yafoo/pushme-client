@@ -6,15 +6,17 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"gorm.io/gorm"
 )
 
 var typeKey = "type in (?)"
 
 // 标题解析正则
 var (
-	themePattern  = regexp.MustCompile(`^\[([iswfISWF])\]\s*(.*)`)
+	themePattern   = regexp.MustCompile(`^\[([iswfISWF])\]\s*(.*)`)
 	channelPattern = regexp.MustCompile(`\[~([^\]]+)\]`)
-	groupPattern  = regexp.MustCompile(`\[#([^!\]\n]+)(?:!([^\]\n]+))?\]`)
+	groupPattern   = regexp.MustCompile(`\[#([^!\]\n]+)(?:!([^\]\n]+))?\]`)
 )
 
 // TitleInfo 标题解析结果
@@ -158,6 +160,12 @@ func mergeChartData(first, second ChartData) ChartData {
 }
 
 func Add(data *db.Msg) db.Msg {
+	res, _ := AddChecked(data)
+	return res
+}
+
+// AddChecked is Add with database errors preserved for the ingestion core.
+func AddChecked(data *db.Msg) (db.Msg, error) {
 	// 从标题中解析分组和主题信息
 	titleInfo := CalcTitleInfo(data.Title)
 	data.Theme = titleInfo.Theme
@@ -167,7 +175,9 @@ func Add(data *db.Msg) db.Msg {
 
 	if data.IsDataMsg() {
 		res := db.Msg{}
-		db.Db.Where("title like ?", data.Title).Order("id desc").First(&res)
+		if err := db.Db.Where("title like ?", data.Title).Order("id desc").First(&res).Error; err != nil && err != gorm.ErrRecordNotFound {
+			return db.Msg{}, err
+		}
 		if res.ID > 0 {
 			// 便签新增不允许标题重复
 			// if data.Type == "note" {
@@ -181,15 +191,17 @@ func Add(data *db.Msg) db.Msg {
 			} else {
 				newData := parseChartData(data.Content)
 				oldData := ChartData{}
-				json.Unmarshal([]byte(res.Content), &oldData)
+				_ = json.Unmarshal([]byte(res.Content), &oldData)
 				mergeData := mergeChartData(oldData, newData)
 				jsonBytes, err := json.Marshal(mergeData)
 				if err == nil {
 					res.Content = string(jsonBytes)
 				}
 			}
-			db.Db.Save(res)
-			return res
+			if err := db.Db.Save(&res).Error; err != nil {
+				return db.Msg{}, err
+			}
+			return res, nil
 		} else if data.Type == "chart" {
 			newData := parseChartData(data.Content)
 			jsonBytes, err := json.Marshal(newData)
@@ -200,8 +212,10 @@ func Add(data *db.Msg) db.Msg {
 	} else if !data.IsTextMsg() {
 		data.Type = db.TextTypeDefault
 	}
-	db.Db.Save(data)
-	return *data
+	if err := db.Db.Save(data).Error; err != nil {
+		return db.Msg{}, err
+	}
+	return *data, nil
 }
 
 func Get(id int) db.Msg {
@@ -221,8 +235,8 @@ func Update(data *db.Msg) bool {
 }
 
 func ClearText() bool {
-	db.Db.Where("type IN ?", *db.TextTypes).Delete(&db.Msg{}, "type IN ?", *db.TextTypes)
-	return true
+	result := db.Db.Where("type IN ?", *db.TextTypes).Delete(&db.Msg{})
+	return result.Error == nil
 }
 
 func MsgList(page int, pageSize int) []db.Msg {

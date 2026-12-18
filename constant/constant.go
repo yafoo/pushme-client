@@ -1,11 +1,10 @@
 package constant
 
 import (
-	db "PushMe/internal/models"
 	"log"
 	"os"
 	"os/user"
-	"path"
+	"path/filepath"
 )
 
 const AppDir string = "push-me"
@@ -39,24 +38,22 @@ func init() {
 		log.Println(err)
 	}
 	UserDir = userInfo.HomeDir
-	RootDir = path.Join(UserDir, AppDir)
-	log.Println("RootDir", RootDir)
+	RootDir = filepath.Join(UserDir, AppDir)
+	if override := os.Getenv("PUSHME_DATA_DIR"); override != "" {
+		RootDir = override
+	}
 	if _, err := os.Stat(RootDir); os.IsNotExist(err) {
-		err = os.Mkdir(RootDir, os.ModeDir)
+		err = os.MkdirAll(RootDir, 0o755)
 		if err != nil {
 			log.Println(err)
 		}
 	}
-	LogoPath = path.Join(RootDir, "logo.png")
-	SettingPath = path.Join(RootDir, "setting.json")
-	DbPath = path.Join(RootDir, "data.db")
+	LogoPath = filepath.Join(RootDir, "logo.png")
+	SettingPath = filepath.Join(RootDir, "setting.json")
+	DbPath = filepath.Join(RootDir, "data.db")
 
 	AppPath, err = os.Executable()
 	if err != nil {
 		log.Println("获取AppPath失败", err)
 	}
-	// DbPath = path.Join(filepath.Dir(AppPath), "data.db")
-
-	log.Println("DbPath", DbPath)
-	db.InitDb(DbPath)
 }

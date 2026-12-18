@@ -1,0 +1,14 @@
+{
+  "name": "PushMe",
+  "slug": "pushme-client",
+  "identifier": "com.yafoo.pushme",
+  "version": "4.1.0",
+  "license": "MIT",
+  "publisher": "yafoo",
+  "copyright": "Copyright (c) yafoo",
+  "icon": "internal/ui/assets/logo.png",
+  "windows": {
+    "displayName": "PushMe",
+    "installDirName": "PushMe"
+  }
+}

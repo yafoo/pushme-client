@@ -1,0 +1,481 @@
+package ui
+
+import (
+	"context"
+	"log"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"PushMe/internal/core"
+	db "PushMe/internal/models"
+	"PushMe/internal/platform"
+	"PushMe/internal/setting"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+const pageSize = 10
+
+type childPage interface {
+	pageKey() string
+	pageWindow() *mygo.Window
+	onEvent(core.Event)
+	cleanup()
+}
+
+type App struct {
+	core  *core.Core
+	store *setting.Store
+
+	home   *homeWindow
+	tray   *mygo.Tray
+	status *ui.Signal[core.Status]
+
+	notifications chan db.Msg
+	speech        chan string
+	quitting      atomic.Bool
+	windows       map[string]childPage
+
+	updateDialog               boolSignal
+	updateTitle, updateMessage stringSignal
+}
+
+func New(c *core.Core, store *setting.Store) *App {
+	a := &App{
+		core:          c,
+		store:         store,
+		status:        ui.NewSignal(core.Status{}),
+		notifications: make(chan db.Msg, 64),
+		speech:        make(chan string, 1),
+		windows:       make(map[string]childPage),
+		updateDialog:  ui.NewSignal(false),
+		updateTitle:   ui.NewSignal("发现新版本"),
+		updateMessage: ui.NewSignal(""),
+	}
+	mygo.SetFrontend(rendererFS())
+	mygo.BindAs("Rich", NewRichService(c))
+	// Keep the core's HTTP/MQTT notification path wired to the native UI.
+	// This has to happen before c.Start: messages can arrive immediately.
+	c.SetNotifier(a)
+	return a
+}
+
+func (a *App) Install() {
+	mygo.App.SetName("PushMe")
+	// Native UI has no menu by default on Windows; clear it explicitly so no
+	// platform adds a traditional menu bar above the card UI.
+	mygo.App.SetMenu(nil)
+	mygo.App.OnNotificationClick(a.onNotificationClick)
+	mygo.App.OnSecondInstance(func([]string, string) {
+		mygo.RunOnMain(func() {
+			a.showMain()
+			if a.home != nil {
+				a.home.loadList(true)
+			}
+		})
+	})
+	mygo.App.OnWindowAllClosed(func() {})
+	mygo.App.WhenReady(a.ready)
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		a.quitting.Store(true)
+		a.cleanupPages()
+		a.core.Close()
+	})
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		if a.tray != nil {
+			a.tray.Destroy()
+		}
+	})
+}
+
+func (a *App) ready() {
+	a.status.Set(a.core.Status())
+	// Remove the old Wails Run value and Startup/*.lnk entries. MyGo owns the
+	// current per-user registration, so synchronize it with the saved setting
+	// in both directions: repair a missing entry and remove a stale one.
+	if err := platform.RemoveLegacyAutostart(); err != nil {
+		log.Printf("移除旧版开机启动项失败: %v", err)
+	}
+	if err := mygo.App.SetOpenAtLogin(a.store.Get().System.Enable); err != nil {
+		log.Printf("同步开机启动设置失败: %v", err)
+	}
+	a.home = newHomeWindow(a)
+	a.initTray()
+	a.startLoops()
+	a.checkUpdatesAutomatically()
+}
+
+// checkUpdatesAutomatically mirrors the original startup check: no message
+// when the version is current, but show the release notes and download action
+// when the server reports an update.
+func (a *App) checkUpdatesAutomatically() {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		res, err := a.core.CheckVersion(ctx)
+		if err != nil || res.Update == "" {
+			return
+		}
+		title := "发现新版本"
+		if res.Version != "" {
+			title += res.Version
+		}
+		mygo.RunOnMain(func() {
+			a.updateTitle.Set(title)
+			a.updateMessage.Set(res.Update + "\n点击确定，打开下载链接")
+			a.updateDialog.Set(true)
+		})
+	}()
+}
+
+func (a *App) initTray() {
+	tray, err := mygo.NewTray(mygo.TrayOptions{Icon: logoPNG, ToolTip: "PushMe"})
+	if err != nil {
+		log.Printf("创建托盘失败: %v", err)
+		return
+	}
+	a.tray = tray
+	menu := mygo.NewMenu([]*mygo.MenuItem{
+		{Label: "打开 PushMe", Click: func(*mygo.MenuItem, *mygo.Window) { a.showMain() }},
+		mygo.Separator(),
+		{Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
+	})
+	if runtime.GOOS == "linux" {
+		tray.SetMenu(menu)
+		tray.OnClick(a.toggleMain)
+		return
+	}
+	tray.OnClick(a.toggleMain)
+	tray.OnRightClick(func() {
+		tray.SetMenu(menu)
+		defer tray.SetMenu(nil)
+		tray.PopUpMenu()
+	})
+}
+
+func (a *App) startLoops() {
+	events, _ := a.core.Subscribe(128)
+	go func() {
+		for ev := range events {
+			ev := ev
+			mygo.RunOnMain(func() { a.handleEvent(ev) })
+		}
+	}()
+	go func() {
+		for msg := range a.notifications {
+			a.deliverNotification(msg)
+		}
+	}()
+	go a.speakLoop()
+}
+
+func (a *App) handleEvent(ev core.Event) {
+	switch ev.Kind {
+	case core.EventMessage, core.EventPlugins:
+		if a.home != nil {
+			a.home.refreshCurrent()
+		}
+	}
+	pages := make([]childPage, 0, len(a.windows))
+	for _, p := range a.windows {
+		pages = append(pages, p)
+	}
+	for _, p := range pages {
+		p.onEvent(ev)
+	}
+	switch ev.Kind {
+	case core.EventSettings, core.EventStatus:
+		a.status.Set(a.core.Status())
+	case core.EventToast:
+		if a.home != nil && a.home.ctx != nil {
+			a.home.ctx.Toast(ev.Text)
+		}
+	}
+}
+
+func (a *App) showMain() {
+	if a.home == nil {
+		return
+	}
+	a.home.win.Show()
+	a.home.win.Focus()
+}
+
+func (a *App) toggleMain() {
+	if a.home == nil {
+		return
+	}
+	if a.home.win.IsVisible() {
+		a.home.win.Hide()
+		return
+	}
+	a.showMain()
+}
+
+func (a *App) existingPage(key string) childPage {
+	if p, ok := a.windows[key]; ok {
+		w := p.pageWindow()
+		w.Show()
+		w.Focus()
+		return p
+	}
+	return nil
+}
+
+func (a *App) attachPage(p childPage) {
+	key := p.pageKey()
+	a.windows[key] = p
+	p.pageWindow().OnClose(func(*mygo.CloseEvent) {
+		if current, ok := a.windows[key]; ok && current == p {
+			delete(a.windows, key)
+			p.cleanup()
+		}
+	})
+}
+
+func (a *App) cleanupPages() {
+	if a.home != nil {
+		a.home.cleanup()
+	}
+	for _, p := range a.windows {
+		p.cleanup()
+	}
+}
+
+const (
+	defaultWindowWidth  = 316
+	defaultWindowHeight = 539
+)
+
+func windowDefaults(title string) mygo.WindowOptions {
+	return mygo.WindowOptions{
+		Title:           title,
+		Width:           defaultWindowWidth,
+		Height:          defaultWindowHeight,
+		MinWidth:        280,
+		MinHeight:       320,
+		AutoHideMenuBar: true,
+		BackgroundColor: "#f5f5f5",
+	}
+}
+
+func (a *App) openMessage(id uint) {
+	m := a.core.GetMessage(id)
+	if m.ID == 0 {
+		return
+	}
+	if m.Type == "url" {
+		if err := mygo.Shell.OpenExternal(m.Content); err != nil {
+			log.Printf("打开链接失败: %v", err)
+		}
+		return
+	}
+	key := "message:" + strconv.FormatUint(uint64(id), 10)
+	if a.existingPage(key) != nil {
+		return
+	}
+	a.attachPage(newMessagePage(a, id))
+}
+
+func (a *App) openUser(user, face string) {
+	key := "user:" + user
+	if a.existingPage(key) != nil {
+		return
+	}
+	a.attachPage(newUserPage(a, user, face))
+}
+
+func (a *App) openSettings() {
+	if a.existingPage("settings") != nil {
+		return
+	}
+	a.attachPage(newSettingsPage(a))
+}
+
+func (a *App) openPlugins() {
+	if a.existingPage("plugins") != nil {
+		return
+	}
+	a.attachPage(newPluginsPage(a))
+}
+
+func (a *App) openPluginEditor(id int) {
+	key := "plugin-edit:" + strconv.Itoa(id)
+	if a.existingPage(key) != nil {
+		return
+	}
+	a.attachPage(newPluginEditorPage(a, id))
+}
+
+func (a *App) openDashboard() {
+	if a.existingPage("dashboard") != nil {
+		return
+	}
+	a.attachPage(newDashboardPage(a))
+}
+
+func (a *App) openNoteEditor(id uint) {
+	key := "note:" + strconv.FormatUint(uint64(id), 10)
+	if a.existingPage(key) != nil {
+		return
+	}
+	if id != 0 {
+		m := a.core.GetMessage(id)
+		if m.ID == 0 {
+			return
+		}
+	}
+	a.attachPage(newNoteEditorPage(a, id))
+}
+
+func (a *App) Notify(msg db.Msg) {
+	select {
+	case a.notifications <- msg:
+	default:
+		log.Printf("通知队列已满，跳过消息 %d", msg.ID)
+	}
+}
+
+var (
+	scriptStyle   = regexp.MustCompile(`(?is)<(style|script)[^>]*>.*?</(style|script)>`)
+	htmlTags      = regexp.MustCompile(`(?s)<[^>]+>`)
+	htmlEntities  = regexp.MustCompile(`&[^;<\s]+;`)
+	markdownBold  = regexp.MustCompile(`\*\*([^*\n]+)\*\*`)
+	markdownMarks = regexp.MustCompile(`[#*]+\s`)
+	spaces        = regexp.MustCompile(`\s+`)
+)
+
+func notificationBody(content, typ string) string {
+	if typ == "html" {
+		content = scriptStyle.ReplaceAllString(content, "")
+	}
+	content = spaces.ReplaceAllString(content, " ")
+	content = markdownBold.ReplaceAllString(content, "$1")
+	content = markdownMarks.ReplaceAllString(content, "")
+	content = htmlTags.ReplaceAllString(content, "")
+	content = htmlEntities.ReplaceAllString(content, "")
+	return strings.TrimSpace(spaces.ReplaceAllString(content, " "))
+}
+
+func themeIcon(theme string) string {
+	switch theme {
+	case "i":
+		return "⬜️"
+	case "s":
+		return "✅"
+	case "f":
+		return "❌"
+	case "w":
+		return "⚠️"
+	default:
+		return ""
+	}
+}
+
+func (a *App) showNotification(msg db.Msg) {
+	title := themeIcon(msg.Theme)
+	if msg.User != "" {
+		title += "[" + msg.User + "]"
+	}
+	title += msg.Title
+	n := mygo.NewNotification(mygo.NotificationOptions{
+		ID:    "msg:" + strconv.FormatUint(uint64(msg.ID), 10),
+		Title: title,
+		Body:  notificationBody(msg.Content, msg.Type),
+	})
+	if err := n.Show(); err != nil {
+		log.Printf("发送系统通知失败: %v", err)
+	} else {
+		log.Printf("系统通知已提交: id=%s title=%q", n.ID(), title)
+	}
+}
+
+func (a *App) deliverNotification(msg db.Msg) {
+	notice := a.store.Get().Notice
+	if notice.Enable {
+		a.showNotification(msg)
+	}
+	if notice.Speak != "" {
+		if text := speechText(msg, notice.Speak); text != "" {
+			select {
+			case a.speech <- text:
+			default:
+				select {
+				case <-a.speech:
+				default:
+				}
+				select {
+				case a.speech <- text:
+				default:
+				}
+			}
+		}
+	}
+}
+
+func (a *App) speakLoop() {
+	for text := range a.speech {
+		for {
+			select {
+			case newer := <-a.speech:
+				text = newer
+				continue
+			default:
+			}
+			break
+		}
+		if err := platform.Speak(context.Background(), text); err != nil {
+			log.Printf("语音播报失败: %v", err)
+		}
+	}
+}
+
+func speechText(msg db.Msg, mode string) string {
+	var parts []string
+	if strings.Contains(mode, "title") {
+		title := msg.Title
+		if msg.User != "" {
+			title = "[" + msg.User + "] " + title
+		}
+		parts = append(parts, title)
+	}
+	if strings.Contains(mode, "content") {
+		parts = append(parts, notificationBody(msg.Content, msg.Type))
+	}
+	text := strings.TrimSpace(strings.Join(parts, "，"))
+	return text
+}
+
+func (a *App) onNotificationClick(id string) {
+	if !strings.HasPrefix(id, "msg:") {
+		return
+	}
+	n, err := strconv.ParseUint(strings.TrimPrefix(id, "msg:"), 10, 64)
+	if err != nil {
+		return
+	}
+	mygo.RunOnMain(func() {
+		a.showMain()
+		a.openMessage(uint(n))
+	})
+}
+
+func sortedMessages(messages []db.Msg) []db.Msg {
+	out := slices.Clone(messages)
+	slices.SortFunc(out, func(a, b db.Msg) int {
+		if a.ID > b.ID {
+			return -1
+		}
+		if a.ID < b.ID {
+			return 1
+		}
+		return 0
+	})
+	return out
+}

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; frame-src 'self' about: data: blob:; connect-src 'self'">
+  <title>PushMe Rich Content</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; background: #fff; color: #333; font: 14px/1.6 "Microsoft YaHei", "Segoe UI", sans-serif; }
+    #chart { width: 100%; height: 100%; }
+    #frame { display: none; border: 0; width: 100%; height: 100%; background: #fff; }
+    #status { box-sizing: border-box; padding: 24px; color: #777; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <div id="status">正在加载…</div>
+  <div id="chart" style="display:none"></div>
+  <iframe id="frame" sandbox="" referrerpolicy="no-referrer"></iframe>
+  <script src="echarts.min.js"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>
