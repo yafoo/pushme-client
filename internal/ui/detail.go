@@ -30,6 +30,14 @@ var noteMarkdown = markdown.Options{
 	Theme:              &markdown.Theme{Text: noteInk, Strong: noteInk, Muted: s.Hex("#8D6E63"), Link: s.Hex("#6D4C41")},
 }
 
+// noteMarkdownOptions gives each note view its own task callback while
+// keeping the shared note appearance and image loader.
+func noteMarkdownOptions(onTask func(line int, checked bool)) *markdown.Options {
+	opts := noteMarkdown
+	opts.OnTask = onTask
+	return &opts
+}
+
 type messagePage struct {
 	app        *App
 	id         uint
@@ -116,7 +124,7 @@ func (p *messagePage) onEvent(ev core.Event) {
 }
 
 func (p *messagePage) view() {
-	m := p.msg.Get()
+	m := p.msg.Peek()
 	if m == nil {
 		return
 	}
@@ -126,7 +134,10 @@ func (p *messagePage) view() {
 	dateColor := s.Hex("#888888")
 	md := &detailMarkdown
 	if m.Type == "note" {
-		bg, titleColor, contentInk, dateColor, md = noteColor, noteInk, noteInk, s.Hex("#8D6E63"), &noteMarkdown
+		bg, titleColor, contentInk, dateColor = noteColor, noteInk, noteInk, s.Hex("#8D6E63")
+		md = noteMarkdownOptions(func(line int, checked bool) {
+			saveNoteTask(p.app.core, p.id, line, checked)
+		})
 	}
 	ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(bg)).OnHover(func(in bool) {
 		p.pageHover.Set(in)
@@ -136,7 +147,7 @@ func (p *messagePage) view() {
 	}).Children(func() {
 		if needsWebView(m) {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 8, 6, 8), s.Gap(0)).Children(func() {
-				p.header(m, titleColor, dateColor)
+				p.header(titleColor, dateColor)
 				ui.Dynamic(func() {
 					if v := p.rich.Get(); v != nil {
 						ui.WebView(v).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Radius(3))
@@ -148,19 +159,28 @@ func (p *messagePage) view() {
 		} else {
 			ui.ScrollView().Style(fillStyle, s.Background(bg)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(0, 8, 80, 8)).Children(func() {
-					p.header(m, titleColor, dateColor)
-					switch m.Type {
-					case "markdown", "markdata", "note":
-						markdown.View(m.Content, md)
-					case "chart":
-						nativeChartBlock(m.Content)
-					case "svg":
-						if doc, ok := nativeSVG(m.Content); ok {
-							nativeSVGBlock(doc)
+					p.header(titleColor, dateColor)
+					// Rebuild only the message body when onEvent publishes a
+					// new snapshot. The scroll view and header keep their
+					// identity, so a live update does not reset the scroll.
+					ui.Dynamic(func() {
+						current := p.msg.Get()
+						if current == nil {
+							return
 						}
-					default:
-						ui.Text(m.Content).Selectable().Style(s.FontSize(14), s.TextColor(contentInk), s.LineHeight(1.5))
-					}
+						switch current.Type {
+						case "markdown", "markdata", "note":
+							markdown.View(current.Content, md)
+						case "chart":
+							nativeChartBlock(current.Content)
+						case "svg":
+							if doc, ok := nativeSVG(current.Content); ok {
+								nativeSVGBlock(doc)
+							}
+						default:
+							ui.Text(current.Content).Selectable().Style(s.FontSize(14), s.TextColor(contentInk), s.LineHeight(1.5))
+						}
+					})
 				})
 			})
 		}
@@ -169,18 +189,32 @@ func (p *messagePage) view() {
 	p.confirmDialog()
 }
 
-func (p *messagePage) header(m *db.Msg, titleColor, dateColor s.Color) {
+func (p *messagePage) header(titleColor, dateColor s.Color) {
+	m := p.msg.Peek()
 	ui.Row().Style(s.Width(s.Fill), s.Padding(10, 0, 0, 0), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5)).Children(func() {
 		if color, ok := themeBorderColor(m.Theme); ok {
 			ui.Box().Style(s.Width(4), s.Height(18), s.Background(color))
 		}
-		ui.Text(m.Title).Style(s.FontSize(16), s.LineHeight(1.4), s.TextColor(titleColor), s.Grow(1), s.MinWidth(0.01))
+		ui.Text(func() string {
+			if current := p.msg.Get(); current != nil {
+				return current.Title
+			}
+			return ""
+		}).Style(s.FontSize(16), s.LineHeight(1.4), s.TextColor(titleColor), s.Grow(1), s.MinWidth(0.01))
 	})
-	if m.Date != "" {
+	ui.Show(func() bool {
+		current := p.msg.Get()
+		return current != nil && current.Date != ""
+	}, func() {
 		ui.Box().Style(s.Width(s.Fill), s.Padding(10, 0)).Children(func() {
-			ui.Text(m.Date).Style(s.FontSize(12), s.LineHeight(1.4), s.TextColor(dateColor))
+			ui.Text(func() string {
+				if current := p.msg.Get(); current != nil {
+					return current.Date
+				}
+				return ""
+			}).Style(s.FontSize(12), s.LineHeight(1.4), s.TextColor(dateColor))
 		})
-	}
+	})
 }
 
 func (p *messagePage) floatingTools(m *db.Msg) {

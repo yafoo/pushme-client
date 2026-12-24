@@ -134,20 +134,22 @@ func dashboardColumnCount(width int) int {
 func (p *dashboardPage) view() {
 	ui.Box().Style(pageStyle).OnHover(func(in bool) { p.pageHover.Set(in) }).Children(func() {
 		ui.ScrollView().Style(fillStyle, s.Padding(8, 8, 80, 8)).Children(func() {
-			width := defaultWindowWidth
-			if p.width != nil {
-				width = p.width.Get()
-			}
-			count := dashboardColumnCount(width)
-			cols := splitDashboardColumns(p.messages.Get(), count)
-			ui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Start), s.Gap(5)).Children(func() {
-				for i := range cols {
-					ui.Column().Style(s.Grow(1), s.MinWidth(0.01), s.Gap(8)).Children(func() {
-						for _, m := range cols[i] {
-							p.card(m)
-						}
-					})
+			ui.Dynamic(func() {
+				width := defaultWindowWidth
+				if p.width != nil {
+					width = p.width.Get()
 				}
+				count := dashboardColumnCount(width)
+				cols := splitDashboardColumns(p.messages.Get(), count)
+				ui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Start), s.Gap(5)).Children(func() {
+					for i := range cols {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0.01), s.Gap(8)).Children(func() {
+							for _, m := range cols[i] {
+								p.card(m)
+							}
+						})
+					}
+				})
 			})
 		})
 		ui.Show(p.pageHover, func() {
@@ -187,7 +189,10 @@ func (p *dashboardPage) cardContent(m db.Msg) {
 	case "markdown", "markdata":
 		markdown.View(m.Content, &detailMarkdown)
 	case "note":
-		markdown.View(m.Content, &noteMarkdown)
+		id := m.ID
+		markdown.View(m.Content, noteMarkdownOptions(func(line int, checked bool) {
+			saveNoteTask(p.app.core, id, line, checked)
+		}))
 	case "chart":
 		nativeChartBlock(m.Content)
 	case "echarts":
