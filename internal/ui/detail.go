@@ -30,10 +30,53 @@ var noteMarkdown = markdown.Options{
 	Theme:              &markdown.Theme{Text: noteInk, Strong: noteInk, Muted: s.Hex("#8D6E63"), Link: s.Hex("#6D4C41")},
 }
 
+// compactMarkdownTheme tightens the typography of Markdown cards in the data
+// view. MyGo takes zero theme fields from its defaults, so every field that
+// differs from the defaults must be set explicitly. A slightly smaller font
+// also gives the native task checkbox a better vertical position against the
+// glyphs; ListIndent controls the gap between the checkbox and its label.
+func compactMarkdownTheme() *markdown.Theme {
+	th := &markdown.Theme{
+		FontSize:     13,
+		LineHeight:   1.42,
+		BlockSpacing: 0.55,
+		ItemSpacing:  0.18,
+		ListIndent:   1.32,
+	}
+	for i := range th.Headings {
+		th.Headings[i].Top = 1
+		th.Headings[i].Bottom = 0.4
+	}
+	return th
+}
+
+var dashboardMarkdown = markdown.Options{
+	PreserveLineBreaks: true,
+	LoadImage:          loadMarkdownImage,
+	Theme:              compactMarkdownTheme(),
+}
+
+var dashboardNoteMarkdown = markdown.Options{
+	PreserveLineBreaks: true,
+	LoadImage:          loadMarkdownImage,
+	Theme: func() *markdown.Theme {
+		th := compactMarkdownTheme()
+		th.Text, th.Strong = noteInk, noteInk
+		th.Muted, th.Link = s.Hex("#8D6E63"), s.Hex("#6D4C41")
+		return th
+	}(),
+}
+
 // noteMarkdownOptions gives each note view its own task callback while
 // keeping the shared note appearance and image loader.
 func noteMarkdownOptions(onTask func(line int, checked bool)) *markdown.Options {
 	opts := noteMarkdown
+	opts.OnTask = onTask
+	return &opts
+}
+
+func dashboardNoteMarkdownOptions(onTask func(line int, checked bool)) *markdown.Options {
+	opts := dashboardNoteMarkdown
 	opts.OnTask = onTask
 	return &opts
 }

@@ -187,10 +187,10 @@ func (p *dashboardPage) cardContent(m db.Msg) {
 		ui.Text(m.Content).Selectable().Style(s.FontSize(18), s.LineHeight(1.2), s.TextColor(primaryColor),
 			s.TextAlign(s.Center), s.Padding(25, 4))
 	case "markdown", "markdata":
-		markdown.View(m.Content, &detailMarkdown)
+		markdown.View(m.Content, &dashboardMarkdown)
 	case "note":
 		id := m.ID
-		markdown.View(m.Content, noteMarkdownOptions(func(line int, checked bool) {
+		markdown.View(m.Content, dashboardNoteMarkdownOptions(func(line int, checked bool) {
 			saveNoteTask(p.app.core, id, line, checked)
 		}))
 	case "chart":
