@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/pem"
@@ -168,10 +169,26 @@ func TestAvatarColorStable(t *testing.T) {
 	}
 }
 
-// The bottom button is the stable anchor while the two buttons above it
-// rise into their slots. Earlier all three also animated Position, which
-// made the bottom button jump toward the middle, overlap, and then slide
-// back down as it faded in.
+func floatingGreenRuns(tt *ui.Tester) [][2]int {
+	var runs [][2]int
+	for y := 350; y < 525; y++ {
+		c := color.NRGBAModel.Convert(tt.Image().At(270, y)).(color.NRGBA)
+		if c.G > 150 && int(c.G) > int(c.R)+40 {
+			if len(runs) == 0 || y > runs[len(runs)-1][1]+1 {
+				runs = append(runs, [2]int{y, y})
+			} else {
+				runs[len(runs)-1][1] = y
+			}
+		}
+	}
+	return runs
+}
+
+// The old CSS stacked the upper buttons in the last button's slot, behind
+// it, and opened them by turning their -42px margins positive. The native
+// dock keeps that picture: the bottom button stays fixed and on top, the
+// upper buttons slide out from underneath it, and on leave they sink back
+// underneath it instead of fading away at their own slots.
 func TestFloatingToolsRiseFromBelowWithoutMovingBottomButton(t *testing.T) {
 	now := time.Now().Format("2006-01-02 15:04:05")
 	messages := []db.Msg{
@@ -192,53 +209,175 @@ func TestFloatingToolsRiseFromBelowWithoutMovingBottomButton(t *testing.T) {
 	if base.G < 150 || base.G <= base.R+40 {
 		t.Fatalf("bottom floating button not found at anchor: %#v", base)
 	}
-	greenRuns := func() [][2]int {
-		var runs [][2]int
-		for y := 350; y < 525; y++ {
-			c := color.NRGBAModel.Convert(tt.Image().At(270, y)).(color.NRGBA)
-			green := c.G > 150 && int(c.G) > int(c.R)+40
-			if green {
-				if len(runs) == 0 || y > runs[len(runs)-1][1]+1 {
-					runs = append(runs, [2]int{y, y})
-				} else {
-					runs[len(runs)-1][1] = y
-				}
+	// The opaque interior includes the dashboard glyph. It must stay
+	// pixel-for-pixel unchanged while either upper button passes behind it.
+	type corePixel struct {
+		x, y int
+		c    color.NRGBA
+	}
+	var core []corePixel
+	for y := 472; y <= 514; y++ {
+		for x := 264; x <= 306; x++ {
+			if (x-285)*(x-285)+(y-493)*(y-493) <= 15*15 {
+				core = append(core, corePixel{x, y, color.NRGBAModel.Convert(tt.Image().At(x, y)).(color.NRGBA)})
 			}
 		}
-		return runs
 	}
-	if got := greenRuns(); len(got) != 1 {
-		t.Fatalf("collapsed dock runs = %v, want the one bottom button", got)
+	anchorIntact := func() bool {
+		for _, p := range core {
+			if c := color.NRGBAModel.Convert(tt.Image().At(p.x, p.y)).(color.NRGBA); c != p.c {
+				return false
+			}
+		}
+		return true
+	}
+	greenRuns := func() [][2]int { return floatingGreenRuns(tt) }
+	anchor := greenRuns()
+	if len(anchor) != 1 {
+		t.Fatalf("collapsed dock runs = %v, want the one bottom button", anchor)
 	}
 
 	h.toolsHover.Set(true)
-	tt.Advance(50 * time.Millisecond)
+	tt.Advance(time.Millisecond)
+	start := greenRuns()
+	if len(start) != 1 || start[0][0] < anchor[0][0]-1 {
+		t.Fatalf("upper buttons visible away from the bottom slot at entrance start: %v, anchor=%v", start, anchor)
+	}
+	if !anchorIntact() {
+		t.Fatal("bottom button changed when the upper buttons started underneath it")
+	}
+
+	tt.Advance(30 * time.Millisecond)
 	early := greenRuns()
-	if len(early) != 3 {
-		t.Fatalf("entering dock runs = %v, want three separate buttons", early)
+	if len(early) == 0 || early[0][0] >= anchor[0][0] {
+		t.Fatalf("upper buttons did not emerge above the bottom slot: early=%v anchor=%v", early, anchor)
 	}
-	if c := color.NRGBAModel.Convert(tt.Image().At(270, 493)).(color.NRGBA); c != base {
-		t.Fatalf("bottom button moved or changed during entrance: got %#v, want %#v", c, base)
+	if !anchorIntact() {
+		t.Fatal("bottom button changed while the upper buttons emerged from behind it")
 	}
-	// All buttons start their entrance below their final slots. The upper
-	// two must travel upward while the anchored bottom button stays put.
-	tt.Advance(300 * time.Millisecond)
+
+	tt.Advance(270 * time.Millisecond)
 	final := greenRuns()
-	if len(final) != 3 || early[0][0] <= final[0][0] || early[1][0] <= final[1][0] {
-		t.Fatalf("entrance did not rise upward: early=%v final=%v", early, final)
+	if len(final) != 3 {
+		t.Fatalf("open dock runs = %v, want refresh, settings and the fixed dashboard", final)
 	}
-	if early[2][0] != final[2][0] || early[2][1] != final[2][1] {
-		t.Fatalf("bottom button anchor moved: early=%v final=%v", early[2], final[2])
+	if early[0][0] <= final[0][0] {
+		t.Fatalf("entrance did not rise all the way from the bottom slot to the resting slots: early=%v final=%v", early, final)
+	}
+	if final[2] != anchor[0] || !anchorIntact() {
+		t.Fatalf("bottom button anchor moved: closed=%v open=%v", anchor[0], final[2])
 	}
 
 	h.toolsHover.Set(false)
-	tt.Advance(50 * time.Millisecond)
-	if c := color.NRGBAModel.Convert(tt.Image().At(270, 493)).(color.NRGBA); c != base {
-		t.Fatalf("bottom button moved or changed during exit: got %#v, want %#v", c, base)
+	tt.Advance(30 * time.Millisecond)
+	leaving := greenRuns()
+	if len(leaving) == 0 || leaving[0][0] <= final[0][0] {
+		t.Fatalf("exit did not move the upper buttons downward from their resting slots: open=%v leaving=%v", final, leaving)
 	}
-	tt.Advance(300 * time.Millisecond)
+	if leaving[len(leaving)-1][1] > final[2][1] {
+		t.Fatalf("exit drew a button below the fixed anchor: open=%v leaving=%v", final, leaving)
+	}
+	if !anchorIntact() {
+		t.Fatal("bottom button changed while the upper buttons slid behind it")
+	}
+
+	tt.Advance(30 * time.Millisecond)
+	passing := greenRuns()
+	if len(passing) == 0 || passing[0][0] <= final[0][0] {
+		t.Fatalf("upper buttons stopped descending too early: open=%v passing=%v", final, passing)
+	}
+	// Their lower portion is already behind the fixed button; only the
+	// part still above its top edge is visible. They never paint over it.
+	if len(passing) < 2 || passing[0][1] >= final[2][0] {
+		t.Fatalf("passing buttons were not tucked behind the fixed anchor: open=%v passing=%v", final, passing)
+	}
+	if passing[len(passing)-1][1] > final[2][1] || !anchorIntact() {
+		t.Fatalf("fixed anchor did not cover the passing buttons: open=%v passing=%v", final, passing)
+	}
+
+	tt.Advance(40 * time.Millisecond)
+	tucked := greenRuns()
+	if len(tucked) != 1 || tucked[0][0] < final[2][0]-1 {
+		t.Fatalf("upper buttons still protruded after reaching the fixed button: open=%v tucked=%v", final, tucked)
+	}
+	if !anchorIntact() {
+		t.Fatal("bottom button changed as the upper buttons disappeared underneath it")
+	}
+
+	tt.Advance(250 * time.Millisecond)
 	if got := greenRuns(); len(got) != 1 || got[0] != final[2] {
 		t.Fatalf("exit left wrong dock state: got %v, want bottom run %v", got, final[2])
+	}
+}
+
+// Real pointer movement, rather than setting toolsHover directly: leaving
+// the bottom button for either upper button crosses the transparent gap in
+// the dock. That gap must keep the dock open, and leaving the whole dock
+// must close it without moving the anchor.
+func TestFloatingToolsHoverCrossesGapsAndClosesOnLeave(t *testing.T) {
+	h := &homeWindow{
+		app:        &App{status: ui.NewSignal(core.Status{})},
+		messages:   ui.NewSignalFunc([]db.Msg(nil), slices.Equal),
+		hasMore:    ui.NewSignal(false),
+		pageHover:  ui.NewSignal(false),
+		toolsHover: ui.NewSignal(false),
+	}
+	tt := ui.NewTester(h.view, 316, 539)
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: 270, Y: 493})
+	tt.Advance(600 * time.Millisecond)
+	if !h.pageHover.Get() || !h.toolsHover.Get() {
+		t.Fatalf("hovering the bottom button: page=%v dock=%v", h.pageHover.Get(), h.toolsHover.Get())
+	}
+	open := floatingGreenRuns(tt)
+	if len(open) != 3 {
+		t.Fatalf("hovering the bottom button shows runs %v, want three buttons", open)
+	}
+
+	// The gap between the dashboard and the middle button.
+	tt.MoveTo(ui.Point{X: 270, Y: 469})
+	tt.Advance(16 * time.Millisecond)
+	if !h.toolsHover.Get() {
+		t.Fatal("crossing the first gap closed the dock")
+	}
+	// The middle and top button slots, then the gap above the top button.
+	// A hovered button may show its tooltip over another button, so check
+	// the dock's state here rather than counting uninterrupted green pixels.
+	for _, y := range []float32{444, 394, 375} {
+		tt.MoveTo(ui.Point{X: 270, Y: y})
+		tt.Advance(16 * time.Millisecond)
+		if !h.toolsHover.Get() {
+			t.Fatalf("pointer at y=%v closed the dock", y)
+		}
+	}
+
+	// Moving away over the page (not out of the window) closes the dock.
+	tt.MoveTo(ui.Point{X: 150, Y: 469})
+	tt.Advance(400 * time.Millisecond)
+	if h.toolsHover.Get() {
+		t.Fatal("dock stayed open after the pointer left it")
+	}
+	if got := floatingGreenRuns(tt); len(got) != 1 || got[0] != open[2] {
+		t.Fatalf("closed dock runs = %v, want anchored bottom run %v", got, open[2])
+	}
+	// It opens again on re-entry and can be closed by leaving the page.
+	tt.MoveTo(ui.Point{X: 270, Y: 493})
+	tt.Advance(350 * time.Millisecond)
+	if !h.toolsHover.Get() {
+		t.Fatal("dock did not reopen on re-entry")
+	}
+	tt.MoveTo(ui.Point{X: 270, Y: 375})
+	tt.Advance(350 * time.Millisecond)
+	if !h.toolsHover.Get() {
+		t.Fatal("moving from the bottom button into the top gap closed the dock")
+	}
+	if got := floatingGreenRuns(tt); len(got) != 3 {
+		t.Fatalf("reopened dock runs = %v, want three buttons", got)
+	}
+	tt.MoveTo(ui.Point{X: 5, Y: 469})
+	tt.Advance(16 * time.Millisecond)
+	if !h.pageHover.Get() || h.toolsHover.Get() {
+		t.Fatalf("leaving the page: page=%v dock=%v", h.pageHover.Get(), h.toolsHover.Get())
 	}
 }
 
@@ -355,6 +494,134 @@ func TestNativeChartPortRendersAllLegacyKinds(t *testing.T) {
 		}
 		tt := ui.NewTester(view, 316, 320)
 		uiShot(t, tt, "chart-"+data.Type)
+		if data.Type == "pie" {
+			// Every label must stay inside the chart. Rotating the label
+			// around the canvas origin instead of its own anchor threw
+			// labels off the top and bottom edges.
+			img := tt.Image()
+			b := img.Bounds()
+			for y := b.Min.Y; y < b.Max.Y; y++ {
+				for x := b.Min.X; x < b.Max.X; x++ {
+					if x >= b.Min.X+2 && x < b.Max.X-2 && y >= b.Min.Y+2 && y < b.Max.Y-2 {
+						continue
+					}
+					c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+					if c.R < 250 || c.G < 250 || c.B < 250 {
+						t.Fatalf("pie content touches the canvas edge at (%d,%d): %#v", x, y, c)
+					}
+				}
+			}
+		}
+	}
+}
+
+// Draw callbacks run on every paint, including paints caused by scrolling a
+// page. A chart's series colors are data, not something to randomize on each
+// paint: the legacy canvas kept its bitmap between scrolls. Repaint the same
+// chart several times and require its pixels to stay identical.
+func TestNativeChartColorsStayStableAcrossRepaints(t *testing.T) {
+	cases := []nativeChartData{
+		{Type: "bar", List: []float64{45, 94, 19, 45, 43}, Label: []string{"一月", "二月", "三月", "四月", "五月"}},
+		{Type: "pie", List: []float64{94, 45, 19, 55, 67, 148, 31, 17}, Label: []string{"产品", "研发", "市场", "销售", "客服", "渠道", "海外", "其他"}},
+	}
+	for _, c := range cases {
+		data := c
+		raw, err := json.Marshal(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view := func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(8), s.Background(s.Hex("#ffffff"))).Children(func() {
+				nativeChartBlock(string(raw))
+			})
+		}
+		tt := ui.NewTester(view, 316, 320)
+		first := append([]byte(nil), tt.Image().Pix...)
+		for i := 0; i < 3; i++ {
+			tt.Frame()
+			next := tt.Image().Pix
+			if !bytes.Equal(first, next) {
+				t.Fatalf("%s chart colors changed on repaint %d", data.Type, i+1)
+			}
+		}
+
+		colors := chartSeriesColors(data)
+		if len(colors) != len(data.List) {
+			t.Fatalf("%s palette has %d colors for %d series", data.Type, len(colors), len(data.List))
+		}
+		seen := make(map[s.Color]bool, len(colors))
+		for i, color := range colors {
+			if seen[color] {
+				t.Fatalf("%s palette repeats color %v at series %d", data.Type, color, i)
+			}
+			seen[color] = true
+			if i == 0 && color != s.Hex("#46bc99") {
+				t.Fatalf("%s first series = %v, want legacy brand green", data.Type, color)
+			}
+		}
+	}
+}
+
+// The zero grid line is inset by half a device pixel. At fractional display
+// scales a native fill that ends at the unsnapped chart bottom can round one
+// physical pixel lower than that line. Keep the bars flush with the line in
+// the narrow dashboard card as well as in the wider detail view.
+func TestNativeBarChartEndsAtZeroGridLine(t *testing.T) {
+	data := nativeChartData{Type: "bar", List: []float64{102, 45, 35, 290, 176, 95}}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	palette := chartSeriesColors(data)
+	cases := []struct {
+		name  string
+		width float32
+		scale float32
+	}{
+		{"card-150-percent", 145, 1.5},
+		{"card-175-percent", 145, 1.75},
+		{"card-125-percent", 150, 1.25},
+		{"wide-card-175-percent", 147, 1.75},
+		{"detail-150-percent", 316, 1.5},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			view := func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#ffffff"))).Children(func() {
+					nativeChartBlock(string(raw))
+				})
+			}
+			tt := ui.NewTester(view, tc.width, tc.width)
+			tt.SetScale(tc.scale)
+			img := tt.Image()
+
+			barBottom := -1
+			for y := 0; y < img.Rect.Dy(); y++ {
+				for x := 0; x < img.Rect.Dx(); x++ {
+					c := img.RGBAAt(x, y)
+					if c.R == palette[0].R && c.G == palette[0].G && c.B == palette[0].B {
+						barBottom = y
+						break
+					}
+				}
+			}
+			// The last grid line is the zero baseline. Its right end is clear
+			// of both bars and labels, so the line's actual snapped row can
+			// be compared directly with the bar's last painted row.
+			gridBottom := -1
+			for y := 0; y < img.Rect.Dy(); y++ {
+				c := img.RGBAAt(img.Rect.Dx()-2, y)
+				if c.R == 238 && c.G == 238 && c.B == 238 {
+					gridBottom = y
+				}
+			}
+			if barBottom < 0 || gridBottom < 0 {
+				t.Fatalf("could not find chart pixels: bar bottom=%d, zero line=%d", barBottom, gridBottom)
+			}
+			if barBottom > gridBottom {
+				t.Fatalf("bar bottom row %d extends below zero line row %d", barBottom, gridBottom)
+			}
+		})
 	}
 }
 

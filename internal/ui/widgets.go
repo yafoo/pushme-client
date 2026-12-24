@@ -87,15 +87,26 @@ func avatarView(user, face string, size float32) ui.Element {
 }
 
 func floatingCircle(icon, tooltip string, onClick func()) ui.Element {
+	return floatingCircleMoving(icon, tooltip, 16, onClick)
+}
+
+// floatingCircleMoving gives a button its entrance and exit pose. travel is
+// how far below its resting slot the button starts and finishes. The old CSS
+// stacked every button in the dock's bottom slot and hid the upper ones under
+// the last button. On hover their negative margins became positive, so they
+// slid out from behind that button; on leave they slid back underneath it.
+// Keeping the final slots fixed and moving only the pose reproduces that
+// without ever changing the dock's layout.
+func floatingCircleMoving(icon, tooltip string, travel float32, onClick func()) ui.Element {
 	return ui.Box().Focusable().Role(ui.RoleButton).Label(tooltip).Tooltip(tooltip).
 		Style(s.Width(42), s.Height(42), s.Radius(21), s.Background(primaryColor),
 			s.Align(s.Center), s.Justify(s.Center), s.Shadow(s.BoxShadow{X: 1, Y: 2, Blur: 6, Color: s.RGBA(0, 0, 0, 0.10)}),
 			s.Hover(s.Opacity(0.8)),
-			// Only pose and opacity change here. The dock is bottom-anchored:
-			// layout must keep the existing bottom button in place while the
-			// two buttons above it rise into their own slots.
+			// Both directions use the same pose relative to the resting
+			// slot: opacity 0 at the dock's bottom slot, opacity 1 once
+			// the button has slid out to its own slot above it.
 			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 300 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
-			s.Enter(s.Opacity(0), s.Y(16)), s.Exit(s.Opacity(0), s.Y(16))).
+			s.Enter(s.Opacity(0), s.Y(travel)), s.Exit(s.Opacity(0), s.Y(travel))).
 		OnClick(onClick).Children(func() {
 		ui.Image(func() ui.ImageSource { return nativeIcon(icon) }).Style(s.Width(20), s.Height(20))
 	})
@@ -112,14 +123,37 @@ func floatingCount(count int) ui.Element {
 	})
 }
 
-// floatingDockStyle mirrors .float-tools: an absolute bottom-right column
-// that fades in over 500 ms. Its optional children fade/slide over 300 ms.
+// floatingDockStyle mirrors .float-tools: an absolute bottom-right dock
+// that fades in over 500 ms. Its buttons are positioned in stable slots.
 func floatingDockStyle(right, bottom float32) s.Attr {
 	return s.Of(
-		s.Position(s.Absolute), s.Right(right), s.Bottom(bottom), s.Width(42), s.Gap(8), s.Align(s.Center),
+		s.Position(s.Absolute), s.Right(right), s.Bottom(bottom), s.Width(42), s.Height(42),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 500 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
 		s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)),
 	)
+}
+
+// floatingDock keeps its bottom button fixed while the buttons above it come
+// and go. The open area is a transparent hover surface so crossing a gap
+// between buttons does not close the dock; buttons are painted after it and
+// therefore remain the hit targets in their own slots.
+func floatingDock(right, bottom, openHeight float32, hover *ui.Signal[bool], children func()) ui.Element {
+	return ui.Box().Style(floatingDockStyle(right, bottom)).
+		OnHover(func(in bool) { hover.Set(in) }).Children(func() {
+		ui.Show(hover, func() {
+			ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Bottom(0), s.Width(42), s.Height(openHeight)).Key("hover-area")
+		})
+		children()
+	})
+}
+
+// floatingCircleAt places a button in a fixed slot measured from the bottom
+// of its dock. An upper button travels the height of its slot: at the start
+// of its entrance and the end of its exit it sits exactly in the bottom
+// button's slot. The bottom button is painted after it and covers it there,
+// just as the last .button-cirle did with z-index: 3 in the web UI.
+func floatingCircleAt(icon, tooltip string, bottom float32, onClick func()) ui.Element {
+	return floatingCircleMoving(icon, tooltip, bottom, onClick).Style(s.Position(s.Absolute), s.Right(0), s.Bottom(bottom))
 }
 
 func shortDate(input string) string {

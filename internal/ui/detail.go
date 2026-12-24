@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"log"
 	"math"
 	rand "math/rand/v2"
@@ -183,16 +185,17 @@ func (p *messagePage) header(m *db.Msg, titleColor, dateColor s.Color) {
 
 func (p *messagePage) floatingTools(m *db.Msg) {
 	ui.Show(p.pageHover, func() {
-		ui.Column().Style(floatingDockStyle(15, 15)).
-			OnHover(func(in bool) { p.toolsHover.Set(in) }).Children(func() {
-			if m.Type == "note" {
+		if m.Type == "note" {
+			floatingDock(15, 15, 92, p.toolsHover, func() {
 				ui.Show(p.toolsHover, func() {
-					floatingCircle("delete", "删除消息", func() { p.confirm.Set(true) })
+					floatingCircleAt("delete", "删除消息", 50, func() { p.confirm.Set(true) }).Key("delete")
 				})
-				floatingCircle("edit", "编辑便签", func() { p.app.openNoteEditor(m.ID) })
-				return
-			}
-			floatingCircle("delete", "删除消息", func() { p.confirm.Set(true) })
+				floatingCircleAt("edit", "编辑便签", 0, func() { p.app.openNoteEditor(m.ID) }).Key("edit")
+			})
+			return
+		}
+		floatingDock(15, 15, 42, p.toolsHover, func() {
+			floatingCircleAt("delete", "删除消息", 0, func() { p.confirm.Set(true) }).Key("delete")
 		})
 	})
 }
@@ -223,40 +226,67 @@ func nativeChartBlock(content string) {
 	for len(data.Label) < len(data.List) {
 		data.Label = append(data.Label, fmt.Sprintf("%d", len(data.Label)+1))
 	}
+	palette := chartSeriesColors(data)
 	ui.Box().Style(s.Width(s.Fill), s.AspectRatio(1)).Label("消息图表").Draw(func(p *ui.Painter, r ui.Rect) {
-		drawLegacyChart(p, r, data)
+		drawLegacyChart(p, r, data, palette)
 	})
 }
 
 // The original v4 chart was drawn directly on a square HTML canvas. These
 // helpers port its axis selection, scaling, labels, colors and shapes rather
 // than using a generic chart theme, so existing chart messages look the same.
-func drawLegacyChart(p *ui.Painter, r ui.Rect, data nativeChartData) {
+func drawLegacyChart(p *ui.Painter, r ui.Rect, data nativeChartData, palette []s.Color) {
 	switch data.Type {
 	case "bar", "line":
 		yAxis := chartYAxis(data.List)
 		chartYGrid(p, r, yAxis)
 		if data.Type == "bar" {
-			chartBars(p, r, yAxis, data.List)
+			chartBars(p, r, yAxis, data.List, palette)
 		} else {
 			chartLine(p, r, yAxis, data.List)
 		}
 		chartYLabels(p, r, yAxis)
 		chartXLabels(p, r, data.Label)
 	case "pie":
-		chartPie(p, r, data.List, data.Label)
+		chartPie(p, r, data.List, data.Label, palette)
 	}
 }
 
-func chartRandomColor() s.Color {
-	return s.Hex(fmt.Sprintf("#%06x", rand.IntN(0x1000000)))
-}
-
-func chartSeriesColor(i int) s.Color {
-	if i == 0 {
-		return s.Hex("#46bc99")
+// chartSeriesColors is the chart's equivalent of choosing fillStyle once when
+// the old canvas was drawn. Draw callbacks run on every native paint, so
+// calling a random generator there recolored every slice as the page scrolled.
+// Seed a private generator from the chart data instead: each chart keeps its
+// palette across repaints and rebuilds, while different data still gets a
+// fresh random-looking set. The first series stays the legacy brand green.
+func chartSeriesColors(data nativeChartData) []s.Color {
+	colors := make([]s.Color, len(data.List))
+	if len(colors) == 0 {
+		return colors
 	}
-	return chartRandomColor()
+	colors[0] = s.Hex("#46bc99")
+
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(data.Type))
+	var value [8]byte
+	for _, v := range data.List {
+		binary.LittleEndian.PutUint64(value[:], math.Float64bits(v))
+		_, _ = h.Write(value[:])
+	}
+	seed := h.Sum64()
+	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+	used := map[uint32]bool{0x46bc99: true}
+	for i := 1; i < len(colors); i++ {
+		var rgb uint32
+		for {
+			rgb = uint32(rng.IntN(0x1000000))
+			if !used[rgb] {
+				used[rgb] = true
+				break
+			}
+		}
+		colors[i] = s.Hex(fmt.Sprintf("#%06x", rgb))
+	}
+	return colors
 }
 
 func chartValuePow(value float64) (float64, int) {
@@ -414,10 +444,14 @@ func chartXLabels(p *ui.Painter, r ui.Rect, labels []string) {
 	}
 }
 
-func chartBars(p *ui.Painter, r ui.Rect, yAxis, datas []float64) {
+func chartBars(p *ui.Painter, r ui.Rect, yAxis, datas []float64, palette []s.Color) {
 	maxAxis, minAxis := yAxis[0], yAxis[0]
 	for _, v := range yAxis {
 		maxAxis, minAxis = math.Max(maxAxis, v), math.Min(minAxis, v)
+	}
+	span := maxAxis - minAxis
+	if span == 0 {
+		return
 	}
 	xWidth := r.W / float32(len(datas))
 	barWidth := xWidth * 0.8
@@ -426,29 +460,42 @@ func chartBars(p *ui.Painter, r ui.Rect, yAxis, datas []float64) {
 	}
 	left := (xWidth - barWidth) / 2
 	size := chartFontSize(r.W, 8, 12)
-	span := maxAxis - minAxis
+
+	// A bar's base is the zero value, not the bottom of the axis. They are
+	// the same when every value is positive, but a chart with negative values
+	// has its zero line above the bottom and bars on both sides of it.
+	zeroY := r.Y + r.H - float32((0-minAxis)*float64(r.H)/span)
+	if minAxis >= 0 {
+		// The bottom grid line is inset by half a device pixel in chartYGrid.
+		// Native fills round their edges independently, so using r.Y+r.H here
+		// leaves bars up to a physical pixel below that line at fractional
+		// display scales. End them at the same snapped boundary as the line.
+		dpr := max(p.Scale(), float32(1))
+		zeroY = r.Y + float32(math.Floor(float64(r.H*dpr)))/dpr
+	}
 	for i, value := range datas {
 		x := r.X + float32(i)*xWidth + left
-		y := r.Y + r.H - float32((value-minAxis)*float64(r.H)/span)
-		barHeight := float32(r.H * float32(value/span))
-		top := y
-		if barHeight < 0 {
-			top = y + barHeight
-			barHeight = -barHeight
-		}
-		p.Fill(ui.Rect{X: x, Y: top, W: barWidth, H: barHeight}, chartSeriesColor(i), 0)
+		valueY := r.Y + r.H - float32((value-minAxis)*float64(r.H)/span)
 		if value == 0 {
 			continue
 		}
+		top, bottom := valueY, zeroY
+		if value < 0 {
+			top, bottom = zeroY, valueY
+		}
+		if bottom <= top {
+			continue
+		}
+		p.Fill(ui.Rect{X: x, Y: top, W: barWidth, H: bottom - top}, palette[i], 0)
 		xText := r.X + float32(i)*xWidth + xWidth/2
 		if value >= 0 {
-			yText := y - 1
+			yText := valueY - 1
 			if yText < r.Y+size {
 				yText = r.Y + size
 			}
 			chartText(p, xText, yText, fmt.Sprintf("%g", value), size, s.Hex("#333333"), "center", "bottom", true)
 		} else {
-			yText := y + 1
+			yText := valueY + 1
 			if yText > r.Y+r.H-size {
 				yText = r.Y + r.H - size
 			}
@@ -506,7 +553,7 @@ func chartLine(p *ui.Painter, r ui.Rect, yAxis, datas []float64) {
 	}
 }
 
-func chartPie(p *ui.Painter, r ui.Rect, datas []float64, labels []string) {
+func chartPie(p *ui.Painter, r ui.Rect, datas []float64, labels []string, palette []s.Color) {
 	cx, cy := r.X+r.W/2, r.Y+r.H/2
 	radius := min(r.W, r.H) / 2 * 0.9
 	size := chartFontSize(r.W, 8, 12)
@@ -520,7 +567,7 @@ func chartPie(p *ui.Painter, r ui.Rect, datas []float64, labels []string) {
 		color := s.Hex("#f9f9f9")
 		angle := 360.0 / float64(len(datas))
 		if total > 0 {
-			color = chartSeriesColor(i)
+			color = palette[i]
 			angle = math.Abs(value) / total * 360
 		}
 		start := (tempAngle + 90) * math.Pi / 180
@@ -544,7 +591,10 @@ func chartPie(p *ui.Painter, r ui.Rect, datas []float64, labels []string) {
 			}
 			xLabel := cx + float32(math.Cos(txtRad))*(radius+space)
 			yLabel := cy + float32(math.Sin(txtRad))*(radius+space)
-			p.Transform(ui.Translation(xLabel, yLabel).Then(ui.Rotation(float32(rotate))), func() {
+			// Rotate the label around its own anchor first, then move it
+			// to the rim. Transforming in the other order rotates the
+			// already-translated label around the chart's top-left corner.
+			p.Transform(ui.Rotation(float32(rotate)).Then(ui.Translation(xLabel, yLabel)), func() {
 				chartText(p, 0, 0, labels[i], labelSize, s.Hex("#333333"), "center", baseline, true)
 			})
 		}

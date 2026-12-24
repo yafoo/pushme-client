@@ -89,7 +89,10 @@ func (h *homeWindow) view() {
 					})
 				})
 				ui.Show(h.hasMore, func() {
-					ui.Box().Style(s.Width(s.Fill), s.Padding(15, 0)).Children(func() {
+					// The last row already leaves 8px below it and the list
+					// reserves 24px for the status bar. 7px here gives a
+					// 15px gap on both sides of the button.
+					ui.Box().Style(s.Width(s.Fill), s.Padding(7, 0)).Children(func() {
 						ui.PrimaryButton("加载更多").Style(s.Width(s.Fill), s.Height(32), s.Background(primaryColor),
 							s.TextColor(s.Hex("#FFFFFF")), s.Radius(3)).OnClick(func() { h.loadList(false) })
 					})
@@ -168,13 +171,14 @@ func (h *homeWindow) statusItem(label string, on bool, color s.Color) {
 
 func (h *homeWindow) floatingTools() {
 	ui.Show(h.pageHover, func() {
-		ui.Column().Style(floatingDockStyle(10, 24)).
-			OnHover(func(in bool) { h.toolsHover.Set(in) }).Children(func() {
+		// 42px buttons with 8px gaps: the two upper slots are at 100px and
+		// 50px, the dashboard stays anchored at 0px.
+		floatingDock(10, 24, 142, h.toolsHover, func() {
 			ui.Show(h.toolsHover, func() {
-				floatingCircle("refresh", "刷新", func() { h.loadList(true) }).Key("refresh")
-				floatingCircle("setting", "系统设置", h.app.openSettings).Key("setting")
+				floatingCircleAt("refresh", "刷新", 100, func() { h.loadList(true) }).Key("refresh")
+				floatingCircleAt("setting", "系统设置", 50, h.app.openSettings).Key("setting")
 			})
-			floatingCircle("dashboard", "数据小屏", h.app.openDashboard).Key("dashboard")
+			floatingCircleAt("dashboard", "数据小屏", 0, h.app.openDashboard).Key("dashboard")
 		})
 	})
 }
