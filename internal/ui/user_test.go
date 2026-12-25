@@ -34,10 +34,10 @@ func newGroupPageForTest() *userPage {
 }
 
 // The button follows the last row's own 8px bottom gap with another 7px.
-// Below it, the 42px floating avatar is inset 15px and leaves another 15px
-// between its top edge and the button. The avatar, not the window edge, is
-// the visual landmark for the bottom gap while the page is hovered.
-func TestGroupLoadMoreSitsEvenlyBetweenLastCardAndAvatar(t *testing.T) {
+// Its bottom keeps the same 15px distance to the window edge. The avatar is
+// floating UI, so it paints over the button's right edge without pushing the
+// scrolled content upward.
+func TestGroupLoadMoreKeepsEqualGapsAndLetsAvatarFloatOverIt(t *testing.T) {
 	p := newGroupPageForTest()
 	tt := ui.NewTester(p.view, 316, 539)
 	tt.Frame()
@@ -50,8 +50,7 @@ func TestGroupLoadMoreSitsEvenlyBetweenLastCardAndAvatar(t *testing.T) {
 	}
 	img := tt.Image()
 	// At x=100 the last card is clear of text and the button is clear of its
-	// centered label. Its white interior ends at y=419; the button starts at
-	// y=435, leaving 15 rows between them.
+	// centered label, so a white-to-green transition measures the real gap.
 	cardBottom := -1
 	for y := int(button.Y) - 1; y >= 0; y-- {
 		c := img.RGBAAt(100, y)
@@ -68,16 +67,14 @@ func TestGroupLoadMoreSitsEvenlyBetweenLastCardAndAvatar(t *testing.T) {
 		t.Fatalf("gap from last card to load-more = %dpx, want 15px (button %+v, last white row %d)", topGap, button, cardBottom)
 	}
 
-	avatarTop := int(button.Y+button.H) + 15
-	got := img.RGBAAt(280, avatarTop)
-	if got.R != 171 || got.G != 72 || got.B != 188 {
-		t.Fatalf("expected the floating avatar to start %dpx below the button at row %d, got %#v", 15, avatarTop, got)
+	if bottomGap := 539 - int(button.Y+button.H); bottomGap != 15 {
+		t.Fatalf("space below load-more = %dpx, want 15px without reserving space for the floating avatar; button %+v", bottomGap, button)
 	}
-	if got := img.RGBAAt(280, avatarTop-1); got.R != 245 || got.G != 245 || got.B != 245 {
-		t.Fatalf("expected empty page background directly above the avatar, got %#v", got)
+	if got := img.RGBAAt(200, 520); !(got.G > 150 && int(got.G) > int(got.R)+40) {
+		t.Fatalf("expected load-more button to extend behind the floating avatar at (200,520), got %#v", got)
 	}
-	if bottomGap := 539 - int(button.Y+button.H); bottomGap != 72 {
-		t.Fatalf("space below load-more = %dpx, want 72px (15px gap + 42px avatar + 15px inset), button %+v", bottomGap, button)
+	if got := img.RGBAAt(280, 520); got.R != 171 || got.G != 71 || got.B != 188 {
+		t.Fatalf("expected the floating avatar to paint over the button at (280,520), got %#v", got)
 	}
 }
 
@@ -103,6 +100,9 @@ func groupGreenRuns(tt *ui.Tester) [][2]int {
 // the avatar nor the tools may jump to a new resting place.
 func TestGroupDockToolsRiseFromBehindFixedAvatar(t *testing.T) {
 	p := newGroupPageForTest()
+	// Keep the page's load-more button from being mistaken for a dock tool
+	// when scanning for the primary-color circles above the avatar.
+	p.hasMore.Set(false)
 	tt := ui.NewTester(p.view, 316, 539)
 	tt.Frame()
 	p.pageHover.Set(true)
@@ -205,6 +205,7 @@ func TestGroupDockToolsRiseFromBehindFixedAvatar(t *testing.T) {
 // dock must close it without moving the avatar.
 func TestGroupDockHoverCrossesGapsAndClosesOnLeave(t *testing.T) {
 	p := newGroupPageForTest()
+	p.hasMore.Set(false)
 	tt := ui.NewTester(p.view, 316, 539)
 	tt.Frame()
 	tt.MoveTo(ui.Point{X: 280, Y: 503})

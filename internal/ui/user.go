@@ -81,9 +81,9 @@ func (p *userPage) view() {
 		}
 	}).Children(func() {
 		ui.ScrollView().Style(fillStyle).Children(func() {
-			// The avatar occupies the bottom 42px above its 15px inset.
-			// Reserving 65px keeps scrolled content 8px clear of it.
-			ui.Column().Style(s.Width(s.Fill), s.Padding(8, 8, 65, 8)).Children(func() {
+			// The avatar floats above the page; the scroll content keeps its
+			// normal bottom padding instead of reserving space for it.
+			ui.Column().Style(s.Width(s.Fill), s.Padding(8, 8, 8, 8)).Children(func() {
 				ui.Show(func() bool { return len(p.messages.Get()) == 0 }, func() {
 					ui.Box().Style(s.Width(s.Fill), s.Padding(0, 0, 8, 0)).Children(func() {
 						ui.Box().Style(cardStyle).Children(func() {
@@ -97,8 +97,8 @@ func (p *userPage) view() {
 				})
 				ui.Show(p.hasMore, func() {
 					// The last row already leaves 8px below it. 7px here gives
-					// a 15px gap above the button; the reserved space below
-					// leaves a small gap before the floating avatar.
+					// a 15px gap above the button and, with the 8px column
+					// padding, the same 15px gap below it.
 					ui.Box().Style(s.Width(s.Fill), s.Padding(7, 0)).Children(func() {
 						ui.Button("加载更多").Style(s.Width(s.Fill), s.Height(32), s.Background(primaryColor), s.TextColor(s.Hex("#FFFFFF")), s.Radius(3)).
 							OnClick(p.loadMore)
