@@ -15,6 +15,7 @@ type pluginEditorPage struct {
 	app     *App
 	id      int
 	win     *mygo.Window
+	frame   *windowFrame
 	title   *ui.Signal[string]
 	content *ui.Signal[string]
 	notice  *ui.Signal[string]
@@ -37,9 +38,11 @@ func newPluginEditorPage(app *App, id int) *pluginEditorPage {
 			p.content.Set(pl.Content)
 		}
 	}
+	p.frame = newWindowFrame("插件编辑")
 	opts := windowDefaults("插件编辑")
-	opts.Content = ui.View(p.view)
+	opts.Content = ui.View(p.frame.wrap(p.view))
 	p.win = mygo.NewWindow(opts)
+	p.frame.attach(p.win)
 	return p
 }
 

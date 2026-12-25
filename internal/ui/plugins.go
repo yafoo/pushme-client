@@ -30,6 +30,7 @@ next();
 type pluginsPage struct {
 	app        *App
 	win        *mygo.Window
+	frame      *windowFrame
 	plugins    *ui.Signal[[]db.Plugin]
 	pageHover  *ui.Signal[bool]
 	toolsHover *ui.Signal[bool]
@@ -42,9 +43,11 @@ func newPluginsPage(app *App) *pluginsPage {
 		pageHover:  ui.NewSignal(false),
 		toolsHover: ui.NewSignal(false),
 	}
+	p.frame = newWindowFrame("消息插件")
 	opts := windowDefaults("消息插件")
-	opts.Content = ui.View(p.view)
+	opts.Content = ui.View(p.frame.wrap(p.view))
 	p.win = mygo.NewWindow(opts)
+	p.frame.attach(p.win)
 	p.refresh()
 	return p
 }

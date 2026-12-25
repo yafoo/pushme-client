@@ -78,6 +78,43 @@ func TestOldStyleHomeRendersCardsAndFloatingControls(t *testing.T) {
 	h.toolsHover.Set(false)
 }
 
+func TestFramedHomeUsesContentAreaBelowCaption(t *testing.T) {
+	now := time.Now().Format("2006-01-02 15:04:05")
+	h := &homeWindow{
+		app: &App{status: ui.NewSignal(core.Status{API: true})},
+		messages: ui.NewSignalFunc([]db.Msg{
+			{ID: 1, Title: "framed message", Content: "preview", Date: now, Type: "text"},
+		}, slices.Equal),
+		hasMore:    ui.NewSignal(false),
+		pageHover:  ui.NewSignal(false),
+		toolsHover: ui.NewSignal(false),
+	}
+	h.frame = newWindowFrame("PushMe")
+	h.frame.attachController(&fakeCaptionWindow{})
+	tt := ui.NewTester(h.frame.wrap(h.view), defaultWindowWidth, defaultWindowHeight)
+	if !tt.HasText("PushMe") || !tt.HasText("framed message") {
+		t.Fatalf("framed home texts = %q", tt.Texts())
+	}
+	img := tt.Image()
+	if got := pixelAt(t, img, 4, 4); got != solid(primaryColor) {
+		t.Fatalf("home caption = %#v, want primary color %#v", got, solid(primaryColor))
+	}
+	if got := pixelAt(t, img, 4, titleBarHeight); got != solid(pageColor) {
+		t.Fatalf("home content starts with %#v, want page color %#v", got, solid(pageColor))
+	}
+
+	// The floating dock is anchored to the page below the caption, not to
+	// the native window's top edge. It keeps its bottom inset and full
+	// circle at the requested window size.
+	h.pageHover.Set(true)
+	tt.Advance(600 * time.Millisecond)
+	uiShot(t, tt, "home-framed-dock")
+	anchorY := defaultWindowHeight - titleBarHeight - 46
+	if got := pixelAt(t, tt.Image(), 270, anchorY); got.G < 150 || got.G <= got.R+40 {
+		t.Fatalf("bottom dock button not found below caption at (270,%d): %#v", anchorY, got)
+	}
+}
+
 func TestPluginsPageUsesOriginalCardLayout(t *testing.T) {
 	p := &pluginsPage{
 		plugins: ui.NewSignalFunc([]db.Plugin{
@@ -469,9 +506,9 @@ func TestSettingsShowsProtocolAndCertificateControls(t *testing.T) {
 	uiShot(t, tt, "settings")
 }
 
-func TestAllWindowDefaultsMatchOriginalSize(t *testing.T) {
-	if got := windowDefaults("任意窗口"); got.Width != 316 || got.Height != 539 {
-		t.Fatalf("window defaults = %dx%d, want 316x539", got.Width, got.Height)
+func TestAllWindowDefaultsUseRequestedFramelessSize(t *testing.T) {
+	if got := windowDefaults("任意窗口"); got.Width != 320 || got.Height != 600 || !got.Frameless {
+		t.Fatalf("window defaults = %dx%d frameless=%v, want 320x600 frameless", got.Width, got.Height, got.Frameless)
 	}
 }
 

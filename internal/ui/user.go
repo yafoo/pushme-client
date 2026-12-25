@@ -16,6 +16,7 @@ type userPage struct {
 	user       string
 	face       *ui.Signal[string]
 	win        *mygo.Window
+	frame      *windowFrame
 	messages   *ui.Signal[[]db.Msg]
 	count      *ui.Signal[int]
 	hasMore    *ui.Signal[bool]
@@ -38,9 +39,11 @@ func newUserPage(app *App, user, face string) *userPage {
 		toolsHover: ui.NewSignal(false),
 		page:       1,
 	}
+	p.frame = newWindowFrame(user)
 	opts := windowDefaults(user)
-	opts.Content = ui.View(p.view)
+	opts.Content = ui.View(p.frame.wrap(p.view))
 	p.win = mygo.NewWindow(opts)
+	p.frame.attach(p.win)
 	p.refresh()
 	return p
 }

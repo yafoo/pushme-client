@@ -14,6 +14,7 @@ type noteEditorPage struct {
 	app     *App
 	id      uint
 	win     *mygo.Window
+	frame   *windowFrame
 	title   *ui.Signal[string]
 	content *ui.Signal[string]
 	notice  *ui.Signal[string]
@@ -38,10 +39,12 @@ func newNoteEditorPage(app *App, id uint) *noteEditorPage {
 	if id != 0 {
 		title = "编辑便签"
 	}
+	p.frame = newWindowFrame(title)
 	opts := windowDefaults(title)
 	opts.BackgroundColor = "#FFF8E1"
-	opts.Content = ui.View(p.view)
+	opts.Content = ui.View(p.frame.wrap(p.view))
 	p.win = mygo.NewWindow(opts)
+	p.frame.attach(p.win)
 	return p
 }
 

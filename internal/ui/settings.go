@@ -24,6 +24,7 @@ type stringSignal = *ui.Signal[string]
 type settingsPage struct {
 	app     *App
 	win     *mygo.Window
+	frame   *windowFrame
 	notice  *ui.Signal[string]
 	current *ui.Signal[string]
 
@@ -57,9 +58,11 @@ var settingsCategories = []struct {
 
 func newSettingsPage(app *App) *settingsPage {
 	p := newSettingsState(app)
+	p.frame = newWindowFrame("系统设置")
 	opts := windowDefaults("系统设置")
-	opts.Content = ui.View(p.view)
+	opts.Content = ui.View(p.frame.wrap(p.view))
 	p.win = mygo.NewWindow(opts)
+	p.frame.attach(p.win)
 	p.load()
 	p.checkUpdates(true)
 	return p

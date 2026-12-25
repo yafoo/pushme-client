@@ -85,6 +85,7 @@ type messagePage struct {
 	app        *App
 	id         uint
 	win        *mygo.Window
+	frame      *windowFrame
 	msg        *ui.Signal[*db.Msg]
 	rich       *ui.Signal[*mygo.WebView]
 	web        *mygo.WebView
@@ -115,14 +116,16 @@ func newMessagePage(app *App, id uint) *messagePage {
 		pageHover:  ui.NewSignal(false),
 		toolsHover: ui.NewSignal(false),
 	}
+	p.frame = newWindowFrame("消息内容")
 	opts := windowDefaults("消息内容")
 	if m.Type == "note" {
 		opts.BackgroundColor = "#FFF8E1"
 	} else {
 		opts.BackgroundColor = "#ffffff"
 	}
-	opts.Content = ui.View(p.view)
+	opts.Content = ui.View(p.frame.wrap(p.view))
 	p.win = mygo.NewWindow(opts)
+	p.frame.attach(p.win)
 	if needsWebView(&m) {
 		v, err := p.win.NewWebView(mygo.WebViewOptions{
 			URL:             "/index.html?id=" + idString(id),

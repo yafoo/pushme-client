@@ -18,6 +18,7 @@ import (
 type dashboardPage struct {
 	app       *App
 	win       *mygo.Window
+	frame     *windowFrame
 	messages  *ui.Signal[[]db.Msg]
 	web       map[uint]*mygo.WebView
 	pageHover *ui.Signal[bool]
@@ -32,9 +33,11 @@ func newDashboardPage(app *App) *dashboardPage {
 		pageHover: ui.NewSignal(false),
 		width:     ui.NewSignal(defaultWindowWidth),
 	}
+	p.frame = newWindowFrame("数据小屏")
 	opts := windowDefaults("数据小屏")
-	opts.Content = ui.View(p.view)
+	opts.Content = ui.View(p.frame.wrap(p.view))
 	p.win = mygo.NewWindow(opts)
+	p.frame.attach(p.win)
 	p.win.OnResize(func() {
 		if width, _ := p.win.Size(); width > 0 && width != p.width.Peek() {
 			p.width.Set(width)

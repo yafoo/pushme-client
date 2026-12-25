@@ -2,6 +2,7 @@ package ui
 
 import (
 	"embed"
+	"fmt"
 	"io/fs"
 	"sync"
 
@@ -18,6 +19,18 @@ var logoPNG []byte
 var iconFS embed.FS
 
 var decodedIcons sync.Map
+
+// appLogo is the embedded brand mark, decoded once for use inside the
+// window's own caption bar. The executable and tray use the original PNG.
+var appLogo = mustDecodeAppLogo()
+
+func mustDecodeAppLogo() *ui.Bitmap {
+	img, err := ui.DecodeBitmap(logoPNG)
+	if err != nil {
+		panic(fmt.Sprintf("decode embedded app logo: %v", err))
+	}
+	return img
+}
 
 func nativeIcon(name string) ui.ImageSource {
 	if img, ok := decodedIcons.Load(name); ok {

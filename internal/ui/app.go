@@ -249,8 +249,8 @@ func (a *App) cleanupPages() {
 }
 
 const (
-	defaultWindowWidth  = 316
-	defaultWindowHeight = 539
+	defaultWindowWidth  = 320
+	defaultWindowHeight = 600
 )
 
 func windowDefaults(title string) mygo.WindowOptions {
@@ -258,6 +258,7 @@ func windowDefaults(title string) mygo.WindowOptions {
 		Title:           title,
 		Width:           defaultWindowWidth,
 		Height:          defaultWindowHeight,
+		Frameless:       true,
 		MinWidth:        280,
 		MinHeight:       320,
 		AutoHideMenuBar: true,

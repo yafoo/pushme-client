@@ -14,6 +14,7 @@ import (
 type homeWindow struct {
 	app        *App
 	win        *mygo.Window
+	frame      *windowFrame
 	ctx        *ui.Context
 	messages   *ui.Signal[[]db.Msg]
 	hasMore    *ui.Signal[bool]
@@ -31,9 +32,11 @@ func newHomeWindow(app *App) *homeWindow {
 		toolsHover: ui.NewSignal(false),
 		page:       1,
 	}
+	h.frame = newWindowFrame("PushMe")
 	opts := windowDefaults("PushMe")
-	opts.Content = ui.View(h.view)
+	opts.Content = ui.View(h.frame.wrap(h.view))
 	h.win = mygo.NewWindow(opts)
+	h.frame.attach(h.win)
 	_ = h.win.SetIcon(logoPNG)
 	h.win.OnClose(func(e *mygo.CloseEvent) {
 		if app.quitting.Load() {
