@@ -61,7 +61,7 @@ func newSettingsPage(app *App) *settingsPage {
 	p.frame = newWindowFrame("系统设置")
 	opts := windowDefaults("系统设置")
 	opts.Content = ui.View(p.frame.wrap(p.view))
-	p.win = mygo.NewWindow(opts)
+	p.win = newRoundedWindow(opts)
 	p.frame.attach(p.win)
 	p.load()
 	p.checkUpdates(true)

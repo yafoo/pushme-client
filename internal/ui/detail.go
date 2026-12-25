@@ -11,12 +11,22 @@ import (
 
 	"PushMe/internal/core"
 	db "PushMe/internal/models"
+	"PushMe/internal/platform"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/chart"
 	"github.com/egoist/mygo/ui/markdown"
+)
+
+const (
+	// Compact details use the same content-size convention as every other
+	// window: the visible page starts at 300×300. The transparent native
+	// resize frame lies outside that square and does not change its aspect.
+	compactDetailContentSize = 300
+	compactDetailMinSize     = 160
+	compactChartPadding      = 16
 )
 
 var detailMarkdown = markdown.Options{
@@ -92,6 +102,11 @@ type messagePage struct {
 	confirm    *ui.Signal[bool]
 	pageHover  *ui.Signal[bool]
 	toolsHover *ui.Signal[bool]
+	corners    *windowCornerResize
+	stopDrag   func()
+	// radiusApplier replaces the native region call in layout tests, which
+	// have no window handle but still need to verify the live radius update.
+	radiusApplier func(int)
 }
 
 // needsWebView picks the native renderer whenever the message does not need
@@ -115,17 +130,36 @@ func newMessagePage(app *App, id uint) *messagePage {
 		confirm:    ui.NewSignal(false),
 		pageHover:  ui.NewSignal(false),
 		toolsHover: ui.NewSignal(false),
+		corners:    newWindowCornerResize(),
 	}
 	p.frame = newWindowFrame("消息内容")
-	opts := windowDefaults("消息内容")
-	if m.Type == "note" {
-		opts.BackgroundColor = "#FFF8E1"
-	} else {
-		opts.BackgroundColor = "#ffffff"
-	}
-	opts.Content = ui.View(p.frame.wrap(p.view))
+	compact := isDataMessageType(m.Type)
+	opts := messageWindowOptionsFor(m, app.homeWidth())
+	opts.Content = ui.View(p.content())
 	p.win = mygo.NewWindow(opts)
 	p.frame.attach(p.win)
+	if compact {
+		// MyGo keeps the content's proportions while dragging a native corner.
+		// The platform hook below exempts straight edges, so they resize the
+		// window freely. The bottom-left corner remains a radius drag; the
+		// other three diagonal corners keep the square content.
+		if width, height := p.win.ContentSize(); width > 0 && height > 0 {
+			p.win.SetAspectRatio(float64(width) / float64(height))
+		}
+		p.syncDataWindowShape()
+		p.win.OnResize(p.syncDataWindowShape)
+		p.win.OnMaximize(func() { p.applyWindowCornerRadius(0) })
+		p.win.OnUnmaximize(p.syncDataWindowShape)
+		if stop, err := platform.InstallWindowCornerRadiusDrag(
+			p.win.NativeHandle(), p.corners.effectiveRadius, p.setCornerRadius,
+		); err != nil {
+			log.Printf("启用消息窗口原生圆角拖动失败: %v", err)
+		} else {
+			p.stopDrag = stop
+		}
+	} else {
+		installFixedWindowShape(p.win)
+	}
 	if needsWebView(&m) {
 		v, err := p.win.NewWebView(mygo.WebViewOptions{
 			URL:             "/index.html?id=" + idString(id),
@@ -141,10 +175,112 @@ func newMessagePage(app *App, id uint) *messagePage {
 	return p
 }
 
+func messageWindowOptions(m db.Msg) mygo.WindowOptions {
+	return messageWindowOptionsFor(m, compactDetailContentSize)
+}
+
+// messageWindowOptionsFor keeps a compact detail no wider than the main
+// window, including when the user has narrowed that window. The normal
+// 300-DIP main window gives the compact detail its 300-DIP square default.
+func messageWindowOptionsFor(m db.Msg, homeWidth int) mygo.WindowOptions {
+	opts := windowDefaults("消息内容")
+	if isDataMessageType(m.Type) {
+		// Width and Height are visible page dimensions. Match a narrower main
+		// page, shrinking both axes together so the detail always starts square.
+		width := compactDetailContentSize
+		if homeWidth > 0 && homeWidth < width {
+			width = homeWidth
+		}
+		if width < 1 {
+			width = 1
+		}
+		opts.Width = width
+		opts.Height = width
+		// The ordinary window minimum is taller than this square detail, which
+		// made a corner drag grow instead of shrink. Compact pages have their
+		// own, smaller limit; diagonal resizing still keeps them square.
+		opts.MinWidth = compactDetailMinSize
+		opts.MinHeight = compactDetailMinSize
+	}
+	if m.Type == "note" {
+		opts.BackgroundColor = "#FFF8E1"
+	} else {
+		opts.BackgroundColor = "#ffffff"
+	}
+	return opts
+}
+
+func (a *App) homeWidth() int {
+	if a == nil || a.home == nil || a.home.win == nil {
+		return 0
+	}
+	width, _ := a.home.win.ContentSize()
+	return width
+}
+
+func (p *messagePage) applyWindowCornerRadius(radius int) {
+	if p.radiusApplier != nil {
+		p.radiusApplier(radius)
+		return
+	}
+	if p.win == nil {
+		return
+	}
+	if err := platform.SetWindowCornerRadius(p.win.NativeHandle(), radius); err != nil {
+		log.Printf("设置消息窗口圆角失败: %v", err)
+	}
+}
+
+// setCornerRadius is called while a native corner is held. Only a change of
+// the effective radius rebuilds the region; the window's size, position and
+// content are untouched.
+func (p *messagePage) setCornerRadius(radius int) {
+	if p.corners == nil || !p.corners.setRadius(radius) {
+		return
+	}
+	p.applyWindowCornerRadius(p.corners.effectiveRadius())
+}
+
+// syncDataWindowShape applies this window's radius after a resize or restore.
+// Maximized windows meet the screen edges without gaps, but retain the radius
+// they will have again when restored.
+func (p *messagePage) syncDataWindowShape() {
+	if p.win == nil || p.corners == nil {
+		return
+	}
+	if p.win.IsMaximized() {
+		p.applyWindowCornerRadius(0)
+		return
+	}
+	// Shape the visible content, not the transparent native resize padding
+	// around it. At radius zero this gives the same width and edge treatment
+	// as a rounded window instead of restoring a separate system shadow.
+	width, height := p.win.ContentSize()
+	p.corners.fit(width, height)
+	p.applyWindowCornerRadius(p.corners.effectiveRadius())
+}
+
 func (p *messagePage) pageKey() string          { return "message:" + idString(p.id) }
 func (p *messagePage) pageWindow() *mygo.Window { return p.win }
 
+// content is the single production entry point for a detail page. Compact
+// data pages provide their caption as an overlay inside view; ordinary
+// messages keep the frame's static caption above the body.
+func (p *messagePage) content() func() {
+	if m := p.msg.Peek(); m != nil && isDataMessageType(m.Type) && p.frame != nil {
+		return p.frame.wrapOverlay(p.view)
+	}
+	if p.frame == nil {
+		return p.view
+	}
+	return p.frame.wrap(p.view)
+}
+
 func (p *messagePage) cleanup() {
+	if p.stopDrag != nil {
+		p.stopDrag()
+		p.stopDrag = nil
+	}
 	if p.web != nil {
 		p.web.Destroy()
 		p.web = nil
@@ -152,10 +288,10 @@ func (p *messagePage) cleanup() {
 }
 
 func (p *messagePage) onEvent(ev core.Event) {
-	if ev.Kind != core.EventMessage && ev.Kind != core.EventSettings {
+	if ev.Kind != core.EventMessage {
 		return
 	}
-	if ev.Kind == core.EventMessage && ev.Message.ID != 0 && ev.Message.ID != p.id {
+	if ev.Message.ID != 0 && ev.Message.ID != p.id {
 		return
 	}
 	m := p.app.core.GetMessage(p.id)
@@ -202,6 +338,19 @@ func (p *messagePage) view() {
 					}
 				})
 			})
+		} else if m.Type == "chart" {
+			// A chart needs no article footer or scrolling. Give it a fixed
+			// breathing space inside the rounded page, then fit its square
+			// canvas to whatever rectangle the native resize leaves behind.
+			ui.Column().Style(fillStyle, s.Background(bg), s.Padding(compactChartPadding),
+				s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Dynamic(func() {
+					current := p.msg.Get()
+					if current != nil && current.Type == "chart" {
+						nativeChartBlock(current.Content)
+					}
+				})
+			})
 		} else {
 			ui.ScrollView().Style(fillStyle, s.Background(bg)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(0, 8, 80, 8)).Children(func() {
@@ -217,8 +366,6 @@ func (p *messagePage) view() {
 						switch current.Type {
 						case "markdown", "markdata", "note":
 							markdown.View(current.Content, md)
-						case "chart":
-							nativeChartBlock(current.Content)
 						case "svg":
 							if doc, ok := nativeSVG(current.Content); ok {
 								nativeSVGBlock(doc)
@@ -231,12 +378,31 @@ func (p *messagePage) view() {
 			})
 		}
 		p.floatingTools(m)
+		if isDataMessageType(m.Type) && p.frame != nil {
+			p.frame.floatingTitleBar(p.pageHover,
+				func() string {
+					if current := p.msg.Get(); current != nil && current.Title != "" {
+						return current.Title
+					}
+					return p.frame.title
+				},
+				func() string {
+					if current := p.msg.Get(); current != nil {
+						return current.Date
+					}
+					return ""
+				},
+			)
+		}
 	})
 	p.confirmDialog()
 }
 
 func (p *messagePage) header(titleColor, dateColor s.Color) {
 	m := p.msg.Peek()
+	if isDataMessageType(m.Type) {
+		return
+	}
 	ui.Row().Style(s.Width(s.Fill), s.Padding(10, 0, 0, 0), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(5)).Children(func() {
 		if color, ok := themeBorderColor(m.Theme); ok {
 			ui.Box().Style(s.Width(4), s.Height(18), s.Background(color))
@@ -307,9 +473,25 @@ func nativeChartBlock(content string) {
 		data.Label = append(data.Label, fmt.Sprintf("%d", len(data.Label)+1))
 	}
 	palette := chartSeriesColors(data)
-	ui.Box().Style(s.Width(s.Fill), s.AspectRatio(1)).Label("消息图表").Draw(func(p *ui.Painter, r ui.Rect) {
-		drawLegacyChart(p, r, data, palette)
+	ui.Box().Style(s.Width(s.Fill), s.AspectRatio(1), s.MaxHeight(s.Fill)).Label("消息图表").Draw(func(p *ui.Painter, r ui.Rect) {
+		drawLegacyChart(p, fitChartCanvas(r), data, palette)
 	})
+}
+
+// fitChartCanvas centers the largest square that fits a chart's layout box.
+// The box may be wider than it is tall after a free side-edge resize; drawing
+// from its full width would make a square taller than the page and clip it.
+func fitChartCanvas(r ui.Rect) ui.Rect {
+	side := min(r.W, r.H)
+	if side <= 0 {
+		return r
+	}
+	return ui.Rect{
+		X: r.X + (r.W-side)/2,
+		Y: r.Y + (r.H-side)/2,
+		W: side,
+		H: side,
+	}
 }
 
 // The original v4 chart was drawn directly on a square HTML canvas. These

@@ -43,7 +43,7 @@ func newNoteEditorPage(app *App, id uint) *noteEditorPage {
 	opts := windowDefaults(title)
 	opts.BackgroundColor = "#FFF8E1"
 	opts.Content = ui.View(p.frame.wrap(p.view))
-	p.win = mygo.NewWindow(opts)
+	p.win = newRoundedWindow(opts)
 	p.frame.attach(p.win)
 	return p
 }

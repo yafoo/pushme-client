@@ -507,8 +507,15 @@ func TestSettingsShowsProtocolAndCertificateControls(t *testing.T) {
 }
 
 func TestAllWindowDefaultsUseRequestedFramelessSize(t *testing.T) {
-	if got := windowDefaults("任意窗口"); got.Width != 320 || got.Height != 600 || !got.Frameless {
-		t.Fatalf("window defaults = %dx%d frameless=%v, want 320x600 frameless", got.Width, got.Height, got.Frameless)
+	if got := windowDefaults("任意窗口"); got.Width != defaultWindowWidth || got.Height != defaultWindowHeight ||
+		!got.UseContentSize || !got.Frameless || got.CornerRadius != 0 || !got.DisableShadow {
+		t.Fatalf("window defaults = %dx%d content=%v frameless=%v DWM radius=%d disableShadow=%v, want %dx%d content frameless with our own rounded region and no DWM shadow",
+			got.Width, got.Height, got.UseContentSize, got.Frameless, got.CornerRadius, got.DisableShadow,
+			defaultWindowWidth, defaultWindowHeight)
+	}
+	if defaultWindowWidth != 300 || defaultWindowHeight != 600 || defaultWindowCornerRadius != 8 {
+		t.Fatalf("common window defaults = %dx%d radius %d, want 300x600 radius 8",
+			defaultWindowWidth, defaultWindowHeight, defaultWindowCornerRadius)
 	}
 }
 

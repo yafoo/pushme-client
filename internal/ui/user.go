@@ -42,7 +42,7 @@ func newUserPage(app *App, user, face string) *userPage {
 	p.frame = newWindowFrame(user)
 	opts := windowDefaults(user)
 	opts.Content = ui.View(p.frame.wrap(p.view))
-	p.win = mygo.NewWindow(opts)
+	p.win = newRoundedWindow(opts)
 	p.frame.attach(p.win)
 	p.refresh()
 	return p

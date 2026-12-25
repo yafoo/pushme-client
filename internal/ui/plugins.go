@@ -46,7 +46,7 @@ func newPluginsPage(app *App) *pluginsPage {
 	p.frame = newWindowFrame("消息插件")
 	opts := windowDefaults("消息插件")
 	opts.Content = ui.View(p.frame.wrap(p.view))
-	p.win = mygo.NewWindow(opts)
+	p.win = newRoundedWindow(opts)
 	p.frame.attach(p.win)
 	p.refresh()
 	return p

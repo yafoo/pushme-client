@@ -84,7 +84,7 @@ func TestFramelessCaptionBarLayoutAndWindowControls(t *testing.T) {
 			ui.Text("页面内容").Style(s.FontSize(16), s.TextColor(s.Hex("#FFFFFF")))
 		})
 	}
-	tt := ui.NewTester(frame.wrap(body), 320, 600)
+	tt := ui.NewTester(frame.wrap(body), defaultWindowWidth, defaultWindowHeight)
 	uiShot(t, tt, "titlebar")
 
 	if !tt.HasText("系统设置") || !tt.HasText("页面内容") {
@@ -107,7 +107,7 @@ func TestFramelessCaptionBarLayoutAndWindowControls(t *testing.T) {
 	// The title and the caption glyphs are white ink on the primary color.
 	whiteInk := 0
 	for y := 0; y < titleBarHeight; y++ {
-		for x := 0; x < 320; x++ {
+		for x := 0; x < defaultWindowWidth; x++ {
 			c := pixelAt(t, img, x, y)
 			if c.R > 230 && c.G > 230 && c.B > 230 {
 				whiteInk++
@@ -149,7 +149,7 @@ func TestFramelessCaptionBarLayoutAndWindowControls(t *testing.T) {
 			t.Fatalf("%s button rect = %+v, want y=0 height=%d width=%d", name, r, titleBarHeight, titleBarButtonWidth)
 		}
 	}
-	if minimize.X != 320-3*titleBarButtonWidth || maximize.X != minimize.X+titleBarButtonWidth || closeButton.X != maximize.X+titleBarButtonWidth {
+	if minimize.X != defaultWindowWidth-3*titleBarButtonWidth || maximize.X != minimize.X+titleBarButtonWidth || closeButton.X != maximize.X+titleBarButtonWidth {
 		t.Fatalf("caption buttons are not packed at the trailing edge: %+v %+v %+v", minimize, maximize, closeButton)
 	}
 	if got := tt.MaximizeButton(); got != maximize {
@@ -234,7 +234,7 @@ func TestFramelessCaptionBarStartsInMaximizedState(t *testing.T) {
 	frame.attachController(win)
 	tt := ui.NewTester(frame.wrap(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(pageColor))
-	}), 320, 600)
+	}), defaultWindowWidth, defaultWindowHeight)
 	if !frame.maximized.Get() {
 		t.Fatal("frame did not read the window's initial maximized state")
 	}

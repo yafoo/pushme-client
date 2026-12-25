@@ -249,16 +249,27 @@ func (a *App) cleanupPages() {
 }
 
 const (
-	defaultWindowWidth  = 320
-	defaultWindowHeight = 600
+	defaultWindowWidth        = 300
+	defaultWindowHeight       = 600
+	defaultWindowCornerRadius = 8
 )
 
+// windowDefaults is the single chrome configuration for every PushMe window.
+// Sizes describe the visible page, so the transparent native resize padding
+// does not make windows with different layouts report different dimensions.
+//
+// Rounded corners come from our own client-region outline, not MyGo's
+// CornerRadius option: on Windows that option asks DWM to round the window,
+// which also brings back a system border and shadow. DWM's shadow is disabled
+// for the same reason; the visual radius is still defaultWindowCornerRadius.
 func windowDefaults(title string) mygo.WindowOptions {
 	return mygo.WindowOptions{
 		Title:           title,
 		Width:           defaultWindowWidth,
 		Height:          defaultWindowHeight,
+		UseContentSize:  true,
 		Frameless:       true,
+		DisableShadow:   true,
 		MinWidth:        280,
 		MinHeight:       320,
 		AutoHideMenuBar: true,

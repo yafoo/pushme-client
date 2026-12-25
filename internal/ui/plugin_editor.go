@@ -41,7 +41,7 @@ func newPluginEditorPage(app *App, id int) *pluginEditorPage {
 	p.frame = newWindowFrame("插件编辑")
 	opts := windowDefaults("插件编辑")
 	opts.Content = ui.View(p.frame.wrap(p.view))
-	p.win = mygo.NewWindow(opts)
+	p.win = newRoundedWindow(opts)
 	p.frame.attach(p.win)
 	return p
 }

@@ -36,10 +36,10 @@ func newDashboardPage(app *App) *dashboardPage {
 	p.frame = newWindowFrame("数据小屏")
 	opts := windowDefaults("数据小屏")
 	opts.Content = ui.View(p.frame.wrap(p.view))
-	p.win = mygo.NewWindow(opts)
+	p.win = newRoundedWindow(opts)
 	p.frame.attach(p.win)
 	p.win.OnResize(func() {
-		if width, _ := p.win.Size(); width > 0 && width != p.width.Peek() {
+		if width, _ := p.win.ContentSize(); width > 0 && width != p.width.Peek() {
 			p.width.Set(width)
 		}
 	})

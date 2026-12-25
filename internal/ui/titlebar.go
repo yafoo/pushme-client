@@ -1,20 +1,25 @@
 package ui
 
 import (
+	"time"
+
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 const (
-	titleBarHeight      = 32
-	titleBarButtonWidth = 46
-	titleBarIconSize    = 24
-	titleBarIconInset   = 8
+	titleBarHeight        = 32
+	titleBarButtonWidth   = 46
+	titleBarIconSize      = 24
+	titleBarIconInset     = 8
+	titleBarEnterDuration = 180 * time.Millisecond
+	titleBarExitDuration  = 140 * time.Millisecond
 )
 
 var (
 	titleBarInk         = s.Hex("#FFFFFF")
+	titleBarSubtitleInk = s.RGBA(255, 255, 255, 0.82)
 	titleBarHover       = s.RGBA(255, 255, 255, 0.16)
 	titleBarPressed     = s.RGBA(255, 255, 255, 0.26)
 	titleBarCloseHover  = s.Hex("#E81123")
@@ -62,13 +67,26 @@ func (f *windowFrame) attachController(win windowController) {
 // wrap places the title bar above body. Maximize/unmaximize events repaint
 // the caption in place, without rebuilding the page or the caption buttons.
 func (f *windowFrame) wrap(body func()) func() {
+	return f.wrapPage(body, true)
+}
+
+// wrapOverlay leaves the page body under its own floating caption. Pages
+// using it must render floatingTitleBar themselves; they must not also draw a
+// static caption above the body, or two sets of window buttons will overlap.
+func (f *windowFrame) wrapOverlay(body func()) func() {
+	return f.wrapPage(body, false)
+}
+
+func (f *windowFrame) wrapPage(body func(), staticCaption bool) func() {
 	return func() {
 		ui.Column().Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
 			s.Background(pageColor),
 		).Children(func() {
-			f.titleBar()
+			if staticCaption {
+				f.titleBar()
+			}
 			ui.Box().Style(
 				s.Width(s.Fill),
 				s.Grow(1),
@@ -80,14 +98,44 @@ func (f *windowFrame) wrap(body func()) func() {
 }
 
 func (f *windowFrame) titleBar() {
-	ui.Row().Style(
+	f.captionBar(func() string { return f.title }, nil, false)
+}
+
+// floatingTitleBar is an overlay rather than part of the page layout. It
+// waits completely above the window and slides down over the content while
+// the pointer is on the page. On leave it takes no input and slides back up.
+func (f *windowFrame) floatingTitleBar(show *ui.Signal[bool], title, date func() string) {
+	ui.Show(show, func() {
+		f.captionBar(title, date, true)
+	})
+}
+
+func (f *windowFrame) captionBar(title, date func() string, floating bool) {
+	bar := ui.Row().Style(
 		s.Width(s.Fill),
 		s.Height(titleBarHeight),
 		s.NoShrink(true),
 		s.Direction(s.Horizontal),
 		s.Align(s.Center),
 		s.Background(primaryColor),
-	).DragWindow().Children(func() {
+	)
+	if floating {
+		bar.Style(
+			s.Position(s.Absolute),
+			s.Top(0),
+			s.Left(0),
+			s.Shadow(s.BoxShadow{X: 0, Y: 2, Blur: 8, Color: s.RGBA(0, 0, 0, 0.18)}),
+			ui.Animate(&ui.Transition{
+				Animation:    ui.Animation{Duration: titleBarEnterDuration, Ease: ui.EaseOut},
+				ExitDuration: titleBarExitDuration,
+				ExitEase:     ui.EaseIn,
+				Pose:         true,
+			}),
+			s.Enter(s.Y(-titleBarHeight)),
+			s.Exit(s.Y(-titleBarHeight)),
+		)
+	}
+	bar.DragWindow().Children(func() {
 		// Keep the brand mark at the leading edge, like a native caption.
 		// It is decorative chrome: the row remains a native drag region.
 		ui.Image(appLogo).Key("window-icon").Label("应用图标").Style(
@@ -96,16 +144,45 @@ func (f *windowFrame) titleBar() {
 			s.NoShrink(true),
 			s.Margin(0, titleBarIconInset, 0, titleBarIconInset),
 		)
-		ui.Text(f.title).Style(
-			s.Grow(1),
-			s.MinWidth(0.01),
-			s.MaxLines(1),
-			s.NoWrap(true),
-			s.FontSize(12),
-			s.FontWeight(s.Semibold),
-			s.TextColor(titleBarInk),
-			s.Padding(0, 12, 0, 0),
-		)
+		if date == nil {
+			ui.Text(title).Style(
+				s.Grow(1),
+				s.MinWidth(0.01),
+				s.MaxLines(1),
+				s.NoWrap(true),
+				s.FontSize(12),
+				s.FontWeight(s.Semibold),
+				s.TextColor(titleBarInk),
+				s.Padding(0, 12, 0, 0),
+			)
+		} else {
+			ui.Column().Style(
+				s.Grow(1),
+				s.MinWidth(0.01),
+				s.Direction(s.Vertical),
+				s.Justify(s.Center),
+				s.Padding(0, 12, 0, 0),
+				s.Gap(0),
+			).Children(func() {
+				ui.Text(title).Style(
+					s.MaxLines(1),
+					s.NoWrap(true),
+					s.FontSize(12),
+					s.FontWeight(s.Semibold),
+					s.LineHeight(1.15),
+					s.TextColor(titleBarInk),
+				)
+				ui.Show(func() bool { return date() != "" }, func() {
+					ui.Text(date).Style(
+						s.MaxLines(1),
+						s.NoWrap(true),
+						s.FontSize(9),
+						s.LineHeight(1.1),
+						s.TextColor(titleBarSubtitleInk),
+					)
+				})
+			})
+		}
 		f.captionButton("window-minimize", "最小化", false, func() {
 			if f.win != nil {
 				f.win.Minimize()

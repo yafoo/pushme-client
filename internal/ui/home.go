@@ -35,7 +35,7 @@ func newHomeWindow(app *App) *homeWindow {
 	h.frame = newWindowFrame("PushMe")
 	opts := windowDefaults("PushMe")
 	opts.Content = ui.View(h.frame.wrap(h.view))
-	h.win = mygo.NewWindow(opts)
+	h.win = newRoundedWindow(opts)
 	h.frame.attach(h.win)
 	_ = h.win.SetIcon(logoPNG)
 	h.win.OnClose(func(e *mygo.CloseEvent) {
