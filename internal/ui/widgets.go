@@ -112,12 +112,16 @@ func floatingCircleMoving(icon, tooltip string, travel float32, onClick func()) 
 	})
 }
 
-func floatingCount(count int) ui.Element {
+// floatingCountAt uses the same fixed-slot motion as the other upper dock
+// buttons. The bottom avatar is painted after it and covers it while it is
+// tucked into the bottom slot.
+func floatingCountAt(count int, bottom float32) ui.Element {
 	return ui.Box().Style(
 		s.Width(42), s.Height(42), s.Radius(21), s.Background(primaryColor),
 		s.Align(s.Center), s.Justify(s.Center), s.Shadow(s.BoxShadow{X: 1, Y: 2, Blur: 6, Color: s.RGBA(0, 0, 0, 0.10)}),
+		s.Position(s.Absolute), s.Right(0), s.Bottom(bottom),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 300 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
-		s.Enter(s.Opacity(0), s.Y(16)), s.Exit(s.Opacity(0), s.Y(16)),
+		s.Enter(s.Opacity(0), s.Y(bottom)), s.Exit(s.Opacity(0), s.Y(bottom)),
 	).Children(func() {
 		ui.Text(fmt.Sprintf("%d条\n消息", count)).Style(s.FontSize(10), s.LineHeight(1.15), s.TextAlign(s.Center), s.TextColor(s.Hex("#FFFFFF")))
 	})

@@ -81,7 +81,9 @@ func (p *userPage) view() {
 		}
 	}).Children(func() {
 		ui.ScrollView().Style(fillStyle).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(8, 8, 80, 8)).Children(func() {
+			// The avatar occupies the bottom 42px above its 15px inset.
+			// Reserving 65px keeps scrolled content 8px clear of it.
+			ui.Column().Style(s.Width(s.Fill), s.Padding(8, 8, 65, 8)).Children(func() {
 				ui.Show(func() bool { return len(p.messages.Get()) == 0 }, func() {
 					ui.Box().Style(s.Width(s.Fill), s.Padding(0, 0, 8, 0)).Children(func() {
 						ui.Box().Style(cardStyle).Children(func() {
@@ -94,7 +96,10 @@ func (p *userPage) view() {
 					})
 				})
 				ui.Show(p.hasMore, func() {
-					ui.Box().Style(s.Width(s.Fill), s.Padding(15, 0)).Children(func() {
+					// The last row already leaves 8px below it. 7px here gives
+					// a 15px gap above the button; the reserved space below
+					// leaves a small gap before the floating avatar.
+					ui.Box().Style(s.Width(s.Fill), s.Padding(7, 0)).Children(func() {
 						ui.Button("加载更多").Style(s.Width(s.Fill), s.Height(32), s.Background(primaryColor), s.TextColor(s.Hex("#FFFFFF")), s.Radius(3)).
 							OnClick(p.loadMore)
 					})
@@ -102,13 +107,15 @@ func (p *userPage) view() {
 			})
 		})
 		ui.Show(p.pageHover, func() {
-			ui.Column().Style(floatingDockStyle(15, 15)).
-				OnHover(func(in bool) { p.toolsHover.Set(in) }).Children(func() {
+			// The avatar stays anchored at the bottom. The two tools start
+			// behind it and rise to their fixed slots, then sink back behind
+			// it on leave, just like the docks on the home and detail pages.
+			floatingDock(15, 15, 142, p.toolsHover, func() {
 				ui.Show(p.toolsHover, func() {
-					floatingCircle("delete", "删除该组全部消息", func() { p.confirm.Set(true) })
-					floatingCount(p.count.Get())
+					floatingCircleAt("delete", "删除该组全部消息", 100, func() { p.confirm.Set(true) }).Key("delete")
+					floatingCountAt(p.count.Get(), 50).Key("count")
 				})
-				avatarView(p.user, p.face.Get(), 42)
+				avatarView(p.user, p.face.Get(), 42).Style(s.Position(s.Absolute), s.Right(0), s.Bottom(0)).Key("avatar")
 			})
 		})
 	})
