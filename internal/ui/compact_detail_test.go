@@ -398,6 +398,47 @@ func TestDataDetailFloatingCaptionSlidesOverContentAndFollowsLiveUpdates(t *test
 	}
 }
 
+func TestDataDetailUsesTheDashboardValueStyle(t *testing.T) {
+	const content = "23.5°C"
+	_, tt, _ := newCompactDetailTester(t, db.Msg{ID: 8, Type: "data", Content: content})
+	rect, ok := tt.Find(content)
+	if !ok {
+		t.Fatalf("data detail value was not rendered: %q", tt.Texts())
+	}
+
+	// Plain message bodies use small gray text. A data reading keeps the
+	// dashboard's prominent primary-color treatment in its compact detail.
+	img := tt.Image()
+	primaryPixels := 0
+	minX, maxX := img.Bounds().Max.X, -1
+	minY := img.Bounds().Max.Y
+	for y := int(rect.Y); y < int(rect.Y+rect.H); y++ {
+		for x := int(rect.X); x < int(rect.X+rect.W); x++ {
+			pixel := pixelAt(t, img, x, y)
+			if pixel.R == 255 && pixel.G == 255 && pixel.B == 255 {
+				continue
+			}
+			minX, maxX = min(minX, x), max(maxX, x)
+			minY = min(minY, y)
+			if pixel == solid(primaryColor) {
+				primaryPixels++
+			}
+		}
+	}
+	if primaryPixels == 0 {
+		t.Fatalf("data detail value has no %v pixels; it is still using the plain body style", solid(primaryColor))
+	}
+	if maxX < 0 {
+		t.Fatal("data detail value painted no pixels")
+	}
+	if center := (float64(minX) + float64(maxX) + 1) / 2; math.Abs(center-compactDetailContentSize/2) > 1 {
+		t.Fatalf("data detail value is centered at x=%v, want the page center", center)
+	}
+	if minY < int(rect.Y)+25 {
+		t.Fatalf("data detail value starts at y=%d, want the dashboard's 25-DIP top padding inside its body", minY)
+	}
+}
+
 func TestNoteEditorKeepsWhiteCardsOnTheRegularWindowBackground(t *testing.T) {
 	p := &noteEditorPage{
 		title: ui.NewSignal(""), content: ui.NewSignal(""), notice: ui.NewSignal(""), confirm: ui.NewSignal(false),

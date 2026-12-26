@@ -28,6 +28,11 @@ var (
 	smallButton = s.Of(s.Padding(5, 10), s.FontSize(12), s.Radius(3))
 	rowStyle    = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))
 	barStyle    = s.Of(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Padding(8, 12))
+
+	// A plain data message is a reading, not prose. Keep it prominent and
+	// centered in both the dashboard card and the message detail page.
+	dataValueStyle = s.Of(s.FontSize(18), s.LineHeight(1.2), s.TextColor(primaryColor),
+		s.TextAlign(s.Center), s.Padding(25, 4))
 )
 
 func themeBorderColor(theme string) (s.Color, bool) {

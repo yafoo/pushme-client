@@ -374,6 +374,8 @@ func (p *messagePage) view() {
 						switch current.Type {
 						case "markdown", "markdata", "note":
 							markdown.View(current.Content, md)
+						case "data":
+							ui.Text(current.Content).Selectable().Style(dataValueStyle)
 						case "svg":
 							if doc, ok := nativeSVG(current.Content); ok {
 								nativeSVGBlock(doc)

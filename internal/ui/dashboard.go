@@ -187,8 +187,7 @@ func (p *dashboardPage) card(m db.Msg) {
 func (p *dashboardPage) cardContent(m db.Msg) {
 	switch m.Type {
 	case "data":
-		ui.Text(m.Content).Selectable().Style(s.FontSize(18), s.LineHeight(1.2), s.TextColor(primaryColor),
-			s.TextAlign(s.Center), s.Padding(25, 4))
+		ui.Text(m.Content).Selectable().Style(dataValueStyle)
 	case "markdown", "markdata":
 		markdown.View(m.Content, &dashboardMarkdown)
 	case "note":
