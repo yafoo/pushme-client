@@ -3,7 +3,9 @@ package ui
 import (
 	"bytes"
 	"encoding/json"
+	"image/color"
 	"math"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -26,6 +28,7 @@ func newCompactDetailTester(t *testing.T, m db.Msg) (*messagePage, *ui.Tester, *
 		confirm:    ui.NewSignal(false),
 		pageHover:  ui.NewSignal(false),
 		toolsHover: ui.NewSignal(false),
+		pinned:     ui.NewSignal(false),
 		corners:    newWindowCornerResize(),
 	}
 	// Compact details request a square content size. The native frame adds
@@ -64,6 +67,9 @@ func accessLabelCount(tt *ui.Tester, label string) int {
 }
 
 func TestDataDetailWindowOptionsAndNonDataDefaults(t *testing.T) {
+	if compactDetailMinSize != 32 {
+		t.Fatalf("compact detail minimum = %d, want 32", compactDetailMinSize)
+	}
 	for _, kind := range []string{"data", "markdata", "chart", "echarts", "svg", "note"} {
 		opts := messageWindowOptions(db.Msg{Type: kind})
 		if !opts.UseContentSize || opts.Width != compactDetailContentSize || opts.Height != compactDetailContentSize {
@@ -81,6 +87,9 @@ func TestDataDetailWindowOptionsAndNonDataDefaults(t *testing.T) {
 			t.Errorf("%s detail minimum = %v×%v, want %v×%v",
 				kind, opts.MinWidth, opts.MinHeight, compactDetailMinSize, compactDetailMinSize)
 		}
+		if !opts.SkipTaskbar {
+			t.Errorf("%s detail should stay out of the taskbar", kind)
+		}
 	}
 	for _, kind := range []string{"text", "markdown", "url"} {
 		opts := messageWindowOptions(db.Msg{Type: kind})
@@ -90,6 +99,9 @@ func TestDataDetailWindowOptionsAndNonDataDefaults(t *testing.T) {
 		}
 		if !opts.Frameless || !opts.UseContentSize || opts.CornerRadius != 0 || !opts.DisableShadow {
 			t.Errorf("%s detail does not share the common window chrome: %+v", kind, opts)
+		}
+		if opts.SkipTaskbar {
+			t.Errorf("%s detail should keep its taskbar button", kind)
 		}
 	}
 	if got := messageWindowOptions(db.Msg{Type: "note"}).BackgroundColor; got != "#FFF8E1" {
@@ -191,7 +203,7 @@ func TestCompactChartFitsAndCentersAfterFreeResize(t *testing.T) {
 		{"very-wide", 500, 300, ui.Rect{X: 8, Y: 8, W: 484, H: 284}, ui.Rect{X: 108, Y: 8, W: 284, H: 284}},
 		{"taller-than-wide", 300, 396, ui.Rect{X: 8, Y: 56, W: 284, H: 284}, ui.Rect{X: 8, Y: 56, W: 284, H: 284}},
 		{"large-square", 396, 500, ui.Rect{X: 8, Y: 60, W: 380, H: 380}, ui.Rect{X: 8, Y: 60, W: 380, H: 380}},
-		{"minimum", 160, 160, ui.Rect{X: 8, Y: 8, W: 144, H: 144}, ui.Rect{X: 8, Y: 8, W: 144, H: 144}},
+		{"minimum", 32, 32, ui.Rect{X: 8, Y: 8, W: 16, H: 16}, ui.Rect{X: 8, Y: 8, W: 16, H: 16}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _, _ := newCompactDetailTester(t, db.Msg{
@@ -211,13 +223,24 @@ func TestCompactChartFitsAndCentersAfterFreeResize(t *testing.T) {
 
 			// Check the painted series, not just the layout request. All of
 			// the first series must be visible inside its square, with none
-			// leaking past the canvas into the rounded margin.
+			// leaking past the canvas into the rounded margin. At the minimum
+			// window size a bar is only a couple of pixels wide, so its edges
+			// blend toward white; accept that antialiasing instead of requiring
+			// the exact series color that larger, pixel-aligned bars contain.
 			img := tt.Image()
+			uiShot(t, tt, "chart-"+tc.name)
 			minX, minY, maxX, maxY, painted := tc.width, tc.height, -1, -1, 0
 			for y := 0; y < tc.height; y++ {
 				for x := 0; x < tc.width; x++ {
 					c := img.RGBAAt(x, y)
-					if c.R == palette[0].R && c.G == palette[0].G && c.B == palette[0].B {
+					// The first series is the legacy green #46bc99. A fully
+					// painted pixel is exact; a bar edge blended at the minimum
+					// size keeps the same green/blue channels but has a lighter
+					// red channel. Do not use a broad "greenish" test here:
+					// ClearType fringes on text are also greenish.
+					sameSeries := c.R == palette[0].R && c.G == palette[0].G && c.B == palette[0].B
+					blendedSeries := c.R > palette[0].R && c.R < palette[0].R+64 && c.G == palette[0].G && c.B == palette[0].B
+					if sameSeries || blendedSeries {
 						minX, minY, maxX, maxY = min(minX, x), min(minY, y), max(maxX, x), max(maxY, y)
 						painted++
 					}
@@ -316,7 +339,7 @@ func TestDataDetailFloatingCaptionSlidesOverContentAndFollowsLiveUpdates(t *test
 	if dateRect.X != titleRect.X {
 		t.Fatalf("timestamp is not aligned with the title: title=%+v date=%+v", titleRect, dateRect)
 	}
-	if !tt.DragRegionAt(ui.Point{X: 120, Y: 16}) {
+	if !tt.DragRegionAt(ui.Point{X: 112, Y: 16}) {
 		t.Fatal("floating caption does not act as a native drag region")
 	}
 	for _, label := range []string{"最小化", "最大化", "关闭"} {
@@ -335,7 +358,7 @@ func TestDataDetailFloatingCaptionSlidesOverContentAndFollowsLiveUpdates(t *test
 	}
 
 	// Moving from the page onto the overlay must not make it retract.
-	tt.MoveTo(ui.Point{X: 120, Y: 16})
+	tt.MoveTo(ui.Point{X: 112, Y: 16})
 	tt.Advance(100 * time.Millisecond)
 	if !p.pageHover.Get() || visibleTitleBarHeight(t, tt) != titleBarHeight {
 		t.Fatal("moving onto the floating caption closed it")
@@ -373,7 +396,7 @@ func TestDataDetailFloatingCaptionSlidesOverContentAndFollowsLiveUpdates(t *test
 	if got := visibleTitleBarHeight(t, tt); got <= 0 || got >= titleBarHeight {
 		t.Fatalf("caption while leaving = %d visible rows, want it partway up", got)
 	}
-	if tt.DragRegionAt(ui.Point{X: 120, Y: 16}) {
+	if tt.DragRegionAt(ui.Point{X: 112, Y: 16}) {
 		t.Fatal("leaving caption still accepts drags")
 	}
 	if err := tt.Click("关闭"); err == nil {
@@ -437,6 +460,198 @@ func TestDataDetailUsesTheDashboardValueStyle(t *testing.T) {
 	if minY < int(rect.Y)+25 {
 		t.Fatalf("data detail value starts at y=%d, want the dashboard's 25-DIP top padding inside its body", minY)
 	}
+}
+
+func TestDataDetailPinTogglesTopmostAndShowsState(t *testing.T) {
+	p, tt, _ := newCompactDetailTester(t, db.Msg{
+		ID: 9, Type: "data", Title: "实时传感器", Date: "2026-12-25 13:40:00", Content: "23.5°C",
+	})
+	var calls []bool
+	p.pinApplier = func(on bool) { calls = append(calls, on) }
+	tt.MoveTo(ui.Point{X: 150, Y: 150})
+	tt.Advance(700 * time.Millisecond)
+
+	pin, ok := tt.Find("置顶")
+	if !ok {
+		t.Fatalf("bottom pin should stay visible while hovering the page: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("删除消息"); ok {
+		t.Fatal("delete should stay tucked behind the dock until the pointer reaches it")
+	}
+	// Hover the bottom pin; like the home dock, this reveals the upper
+	// actions while the bottom button stays fixed.
+	tt.MoveTo(ui.Point{X: 264, Y: 264})
+	if !p.toolsHover.Get() {
+		t.Fatal("hovering the data dock did not raise its tools state")
+	}
+	tt.Advance(350 * time.Millisecond)
+	pin, ok = tt.Find("置顶")
+	if !ok {
+		t.Fatalf("floating dock has no pin button: %q", tt.Texts())
+	}
+	if got := accessLabelCount(tt, "置顶"); got != 1 {
+		t.Fatalf("data detail exposes %d pin buttons, want 1", got)
+	}
+	deleteRect, ok := tt.Find("删除消息")
+	if !ok || deleteRect.Y >= pin.Y {
+		t.Fatalf("floating delete = %+v, pin = %+v; delete should be above pin", deleteRect, pin)
+	}
+	outlinePixels := brightPixelsIn(tt.Image(), pin)
+	if outlinePixels == 0 {
+		t.Fatal("unpinned pushpin outline was not painted")
+	}
+
+	if err := tt.Click("置顶"); err != nil {
+		t.Fatalf("pin button is not clickable: %v", err)
+	}
+	tt.Advance(32 * time.Millisecond)
+	if len(calls) != 1 || !calls[0] || !p.pinned.Get() {
+		t.Fatalf("first pin click: native calls=%v signal=%v, want topmost", calls, p.pinned.Get())
+	}
+	if _, ok := tt.Find("取消置顶"); !ok {
+		t.Fatalf("pinned caption has no unpin button: %q", tt.Texts())
+	}
+	if got := accessLabelCount(tt, "置顶"); got != 0 {
+		t.Fatalf("pinned caption still exposes %d unpinned labels", got)
+	}
+	pinnedRect, _ := tt.Find("取消置顶")
+	filledPixels := brightPixelsIn(tt.Image(), pinnedRect)
+	if filledPixels == 0 || filledPixels == outlinePixels {
+		t.Fatalf("pinned glyph has %d bright pixels, outline had %d; active state is not visually distinct", filledPixels, outlinePixels)
+	}
+	if got := accessLabelCount(tt, "取消置顶"); got != 1 {
+		t.Fatalf("data detail exposes %d unpin buttons, want 1", got)
+	}
+	uiShot(t, tt, "data-detail-pinned-floating")
+
+	if err := tt.Click("取消置顶"); err != nil {
+		t.Fatalf("unpin button is not clickable: %v", err)
+	}
+	tt.Advance(32 * time.Millisecond)
+	if len(calls) != 2 || calls[1] || p.pinned.Get() {
+		t.Fatalf("second pin click: native calls=%v signal=%v, want normal window", calls, p.pinned.Get())
+	}
+	if _, ok := tt.Find("置顶"); !ok {
+		t.Fatalf("caption did not return to the unpinned state: %q", tt.Texts())
+	}
+}
+
+func TestDataDetailFloatingToolsFollowHomeAnimationAndOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		kind   string
+		labels []string // top to bottom
+	}{
+		{name: "data", kind: "data", labels: []string{"删除消息", "重置状态", "置顶"}},
+		{name: "note", kind: "note", labels: []string{"删除消息", "编辑便签", "重置状态", "置顶"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, tt, _ := newCompactDetailTester(t, db.Msg{
+				ID: 10, Type: tc.kind, Title: "实时传感器", Date: "2026-12-25 13:40:00", Content: "23.5°C",
+			})
+			tt.MoveTo(ui.Point{X: 150, Y: 150})
+			tt.Advance(700 * time.Millisecond)
+			if !p.pageHover.Get() || p.toolsHover.Get() {
+				t.Fatalf("page hover=%v tools hover=%v, want the dock closed on the page only", p.pageHover.Get(), p.toolsHover.Get())
+			}
+			bottom := tc.labels[len(tc.labels)-1]
+			if _, ok := tt.Find(bottom); !ok {
+				t.Fatalf("bottom button %q is not visible while hovering the page: %q", bottom, tt.Texts())
+			}
+			for _, label := range tc.labels[:len(tc.labels)-1] {
+				if _, ok := tt.Find(label); ok {
+					t.Fatalf("upper button %q is visible before the dock is hovered", label)
+				}
+			}
+
+			tt.MoveTo(ui.Point{X: 264, Y: 264})
+			if !p.toolsHover.Get() {
+				t.Fatal("hovering the bottom pin button did not open the dock")
+			}
+			tt.Advance(350 * time.Millisecond)
+			previousBottom := float32(-1)
+			for i, label := range tc.labels {
+				rect, ok := tt.Find(label)
+				if !ok {
+					t.Fatalf("opened dock is missing %q: %q", label, tt.Texts())
+				}
+				if i > 0 && rect.Y <= previousBottom {
+					t.Fatalf("%s dock order is wrong: %q at y=%v is not below previous button at y=%v", tc.kind, label, rect.Y, previousBottom)
+				}
+				previousBottom = rect.Y
+			}
+			uiShot(t, tt, "data-detail-"+tc.kind+"-dock")
+
+			// Leaving the dock while staying on the page retracts the upper
+			// buttons, exactly like the home dock, but keeps pin visible.
+			tt.MoveTo(ui.Point{X: 150, Y: 150})
+			if p.toolsHover.Get() || !p.pageHover.Get() {
+				t.Fatalf("leaving dock: page hover=%v tools hover=%v", p.pageHover.Get(), p.toolsHover.Get())
+			}
+			tt.Advance(350 * time.Millisecond)
+			if _, ok := tt.Find(bottom); !ok {
+				t.Fatalf("bottom button %q disappeared with the upper dock: %q", bottom, tt.Texts())
+			}
+			for _, label := range tc.labels[:len(tc.labels)-1] {
+				if _, ok := tt.Find(label); ok {
+					t.Fatalf("upper button %q stayed visible after leaving the dock", label)
+				}
+			}
+		})
+	}
+}
+
+func TestDataDetailResetRestoresDefaultsAndPersists(t *testing.T) {
+	p, _, _ := newCompactDetailTester(t, db.Msg{
+		ID: 12, Type: "data", Title: "实时传感器", Date: "2026-12-25 13:40:00", Content: "23.5°C",
+	})
+	store := newDetailStateStore(filepath.Join(t.TempDir(), detailStateFileName))
+	p.app = &App{detailStates: store}
+	p.corners.radius = 50
+	p.pinned.Set(true)
+	var pinCalls []bool
+	p.pinApplier = func(on bool) { pinCalls = append(pinCalls, on) }
+	geometryResets := 0
+	p.geometryReset = func() { geometryResets++ }
+
+	p.resetDetailState()
+
+	if geometryResets != 1 {
+		t.Fatalf("geometry reset calls = %d, want 1", geometryResets)
+	}
+	if len(pinCalls) != 1 || pinCalls[0] || p.pinned.Get() {
+		t.Fatalf("reset pin calls=%v signal=%v, want normal window", pinCalls, p.pinned.Get())
+	}
+	if p.corners.radius != defaultWindowCornerRadius || p.corners.effectiveRadius() != defaultWindowCornerRadius {
+		t.Fatalf("reset radius = %d (effective %d), want default %d", p.corners.radius, p.corners.effectiveRadius(), defaultWindowCornerRadius)
+	}
+	want := dataDetailState{Open: true, Radius: defaultWindowCornerRadius, AlwaysOnTop: false}
+	if got, ok := store.get(12); !ok || got != want {
+		t.Fatalf("in-memory reset state = %+v ok=%v, want %+v", got, ok, want)
+	}
+	reloaded := newDetailStateStore(store.path)
+	if got, ok := reloaded.get(12); !ok || got != want {
+		t.Fatalf("persisted reset state = %+v ok=%v, want %+v", got, ok, want)
+	}
+
+	// Reset is a real reset even when already unpinned and at defaults.
+	p.resetDetailState()
+	if geometryResets != 2 {
+		t.Fatalf("second geometry reset calls = %d, want 2", geometryResets)
+	}
+}
+
+func brightPixelsIn(img interface{ RGBAAt(x, y int) color.RGBA }, rect ui.Rect) int {
+	count := 0
+	for y := int(rect.Y); y < int(rect.Y+rect.H); y++ {
+		for x := int(rect.X); x < int(rect.X+rect.W); x++ {
+			c := img.RGBAAt(x, y)
+			if c.R >= 220 && c.G >= 220 && c.B >= 220 {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 func TestNoteEditorKeepsWhiteCardsOnTheRegularWindowBackground(t *testing.T) {

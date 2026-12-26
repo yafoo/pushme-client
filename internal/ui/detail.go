@@ -25,7 +25,7 @@ const (
 	// window: the visible page starts at 300×300. The transparent native
 	// resize frame lies outside that square and does not change its aspect.
 	compactDetailContentSize = 300
-	compactDetailMinSize     = 160
+	compactDetailMinSize     = 32
 	compactDetailPadding     = 8
 )
 
@@ -102,11 +102,16 @@ type messagePage struct {
 	confirm    *ui.Signal[bool]
 	pageHover  *ui.Signal[bool]
 	toolsHover *ui.Signal[bool]
+	pinned     *ui.Signal[bool]
 	corners    *windowCornerResize
 	stopDrag   func()
 	// radiusApplier replaces the native region call in layout tests, which
 	// have no window handle but still need to verify the live radius update.
 	radiusApplier func(int)
+	// pinApplier is the equivalent test seam for the native topmost call.
+	pinApplier func(bool)
+	// geometryReset is the test seam for restoring the default bounds.
+	geometryReset func()
 }
 
 // needsWebView picks the native renderer whenever the message does not need
@@ -122,6 +127,12 @@ func needsWebView(m *db.Msg) bool {
 
 func newMessagePage(app *App, id uint) *messagePage {
 	m := app.core.GetMessage(id)
+	state := defaultDataDetailState()
+	if isDataMessageType(m.Type) && app.detailStates != nil {
+		if saved, ok := app.detailStates.get(id); ok {
+			state = saved
+		}
+	}
 	p := &messagePage{
 		app:        app,
 		id:         id,
@@ -130,11 +141,18 @@ func newMessagePage(app *App, id uint) *messagePage {
 		confirm:    ui.NewSignal(false),
 		pageHover:  ui.NewSignal(false),
 		toolsHover: ui.NewSignal(false),
+		pinned:     ui.NewSignal(state.AlwaysOnTop),
 		corners:    newWindowCornerResize(),
 	}
 	p.frame = newWindowFrame("消息内容")
 	compact := isDataMessageType(m.Type)
+	if compact {
+		p.corners.radius = state.Radius
+	}
 	opts := messageWindowOptionsFor(m, app.homeWidth())
+	if compact {
+		applyDataDetailOptions(&opts, id, state)
+	}
 	opts.Content = ui.View(p.content())
 	p.win = mygo.NewWindow(opts)
 	p.frame.attach(p.win)
@@ -172,6 +190,9 @@ func newMessagePage(app *App, id uint) *messagePage {
 			p.rich.Set(v)
 		}
 	}
+	if compact {
+		p.saveDetailState(true, true)
+	}
 	return p
 }
 
@@ -201,6 +222,9 @@ func messageWindowOptionsFor(m db.Msg, homeWidth int) mygo.WindowOptions {
 		// own, smaller limit; diagonal resizing still keeps them square.
 		opts.MinWidth = compactDetailMinSize
 		opts.MinHeight = compactDetailMinSize
+		// Data details are transient reading panels: keep them out of the
+		// taskbar while leaving ordinary message windows unchanged.
+		opts.SkipTaskbar = true
 	}
 	if m.Type == "note" {
 		opts.BackgroundColor = "#FFF8E1"
@@ -239,6 +263,7 @@ func (p *messagePage) setCornerRadius(radius int) {
 		return
 	}
 	p.applyWindowCornerRadius(p.corners.effectiveRadius())
+	p.saveDetailState(true, false)
 }
 
 // syncDataWindowShape applies this window's radius after a resize or restore.
@@ -256,8 +281,99 @@ func (p *messagePage) syncDataWindowShape() {
 	// around it. At radius zero this gives the same width and edge treatment
 	// as a rounded window instead of restoring a separate system shadow.
 	width, height := p.win.ContentSize()
+	before := p.corners.radius
 	p.corners.fit(width, height)
+	if p.corners.radius != before {
+		p.saveDetailState(true, false)
+	}
 	p.applyWindowCornerRadius(p.corners.effectiveRadius())
+}
+
+func (p *messagePage) setPinned(pinned bool) {
+	if p.pinned == nil {
+		p.pinned = ui.NewSignal(false)
+	}
+	p.pinned.Set(pinned)
+	if p.pinApplier != nil {
+		p.pinApplier(pinned)
+	} else if p.win != nil {
+		p.win.SetAlwaysOnTop(pinned)
+	}
+	p.saveDetailState(true, true)
+}
+
+// resetDetailState restores a data detail to its first-open appearance:
+// default size centered on the screen, default corner radius, and unpinned.
+// The window stays open, and the reset defaults become the state remembered
+// for the next manual open.
+func (p *messagePage) resetDetailState() {
+	if p == nil || p.corners == nil {
+		return
+	}
+	p.corners.radius = defaultWindowCornerRadius
+	p.corners.limit = compactDetailContentSize / 2
+	p.setPinned(false)
+	if p.geometryReset != nil {
+		p.geometryReset()
+	} else if p.win != nil {
+		if p.win.IsFullScreen() {
+			p.win.SetFullScreen(false)
+		}
+		if p.win.IsMaximized() {
+			p.win.Unmaximize()
+		}
+		size := compactDetailContentSize
+		if width := p.app.homeWidth(); width > 0 && width < size {
+			size = width
+		}
+		p.win.SetContentSize(size, size)
+		p.win.Center()
+	}
+	p.applyWindowCornerRadius(p.corners.effectiveRadius())
+	p.saveDetailState(true, true)
+}
+
+// saveDetailState snapshots appearance and, for a normal close, marks the
+// window closed while keeping its last geometry, radius and pin. Geometry
+// itself is written by MyGo's window-state store under dataDetailStateKey.
+func (p *messagePage) saveDetailState(open, immediate bool) {
+	if p == nil || p.app == nil || p.app.detailStates == nil || p.corners == nil {
+		return
+	}
+	m := p.msg.Peek()
+	if m == nil || !isDataMessageType(m.Type) {
+		return
+	}
+	state := dataDetailState{
+		Open:   open,
+		Radius: p.corners.radius,
+	}
+	if p.pinned != nil {
+		state.AlwaysOnTop = p.pinned.Get()
+	}
+	p.app.detailStates.set(p.id, state, immediate)
+}
+
+// onClosed is called for a user close before the native window is destroyed.
+// During an application quit OnBeforeQuit has already snapshotted open=true;
+// the close events generated by that same quit must not turn them into false.
+func (p *messagePage) onClosed() {
+	if p == nil || p.app == nil || p.app.detailStates == nil || p.app.quitting.Load() {
+		return
+	}
+	m := p.msg.Peek()
+	if m == nil || m.ID == 0 || !isDataMessageType(m.Type) {
+		p.app.detailStates.remove(p.id, true)
+		return
+	}
+	if p.app.core != nil {
+		current := p.app.core.GetMessage(p.id)
+		if current.ID == 0 || !isDataMessageType(current.Type) {
+			p.app.detailStates.remove(p.id, true)
+			return
+		}
+	}
+	p.saveDetailState(false, true)
 }
 
 func (p *messagePage) pageKey() string          { return "message:" + idString(p.id) }
@@ -442,18 +558,45 @@ func (p *messagePage) header(titleColor, dateColor s.Color) {
 func (p *messagePage) floatingTools(m *db.Msg) {
 	ui.Show(p.pageHover, func() {
 		if m.Type == "note" {
-			floatingDock(15, 15, 92, p.toolsHover, func() {
+			floatingDock(15, 15, 192, p.toolsHover, func() {
 				ui.Show(p.toolsHover, func() {
-					floatingCircleAt("delete", "删除消息", 50, func() { p.confirm.Set(true) }).Key("delete")
+					floatingCircleAt("delete", "删除消息", 150, func() { p.confirm.Set(true) }).Key("delete")
+					floatingCircleAt("edit", "编辑便签", 100, func() { p.app.openNoteEditor(m.ID) }).Key("edit")
+					floatingCircleAt("refresh", "重置状态", 50, p.resetDetailState).Key("reset")
 				})
-				floatingCircleAt("edit", "编辑便签", 0, func() { p.app.openNoteEditor(m.ID) }).Key("edit")
+				p.floatingPin(0)
 			})
 			return
 		}
-		floatingDock(15, 15, 42, p.toolsHover, func() {
-			floatingCircleAt("delete", "删除消息", 0, func() { p.confirm.Set(true) }).Key("delete")
+		floatingDock(15, 15, 142, p.toolsHover, func() {
+			ui.Show(p.toolsHover, func() {
+				floatingCircleAt("delete", "删除消息", 100, func() { p.confirm.Set(true) }).Key("delete")
+				floatingCircleAt("refresh", "重置状态", 50, p.resetDetailState).Key("reset")
+			})
+			p.floatingPin(0)
 		})
 	})
+}
+
+// floatingPin is the stateful floating action for always-on-top. The icon
+// and accessible label are derived from the same signal as the native window
+// flag, so the glyph changes in place without rebuilding the button.
+func (p *messagePage) floatingPin(bottom float32) ui.Element {
+	icon := func() string {
+		if p.pinned != nil && p.pinned.Get() {
+			return "pin_filled"
+		}
+		return "pin"
+	}
+	label := func() string {
+		if p.pinned != nil && p.pinned.Get() {
+			return "取消置顶"
+		}
+		return "置顶"
+	}
+	return floatingCircleDynamicAt(icon, label, bottom, func() {
+		p.setPinned(p.pinned == nil || !p.pinned.Get())
+	}).Key("pin")
 }
 
 func (p *messagePage) confirmDialog() {

@@ -107,6 +107,12 @@ func (s *Store) Get() SettingType {
 	return s.value
 }
 
+// Path is the settings file this store owns. UI state kept beside it, such
+// as detail-state.json, uses the same directory without sharing this file.
+func (s *Store) Path() string {
+	return s.path
+}
+
 func (s *Store) Save(value SettingType) error {
 	if err := validate(value); err != nil {
 		return err

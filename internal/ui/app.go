@@ -41,6 +41,7 @@ type App struct {
 	speech        chan string
 	quitting      atomic.Bool
 	windows       map[string]childPage
+	detailStates  *detailStateStore
 
 	updateDialog               boolSignal
 	updateTitle, updateMessage stringSignal
@@ -57,6 +58,9 @@ func New(c *core.Core, store *setting.Store) *App {
 		updateDialog:  ui.NewSignal(false),
 		updateTitle:   ui.NewSignal("发现新版本"),
 		updateMessage: ui.NewSignal(""),
+	}
+	if store != nil {
+		a.detailStates = newDetailStateStore(detailStatePath(store.Path()))
 	}
 	mygo.SetFrontend(rendererFS())
 	mygo.BindAs("Rich", NewRichService(c))
@@ -84,8 +88,12 @@ func (a *App) Install() {
 	mygo.App.WhenReady(a.ready)
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		a.quitting.Store(true)
+		a.persistDetailStates()
 		a.cleanupPages()
 		a.core.Close()
+	})
+	mygo.App.OnQuitCanceled(func() {
+		a.quitting.Store(false)
 	})
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
 		if a.tray != nil {
@@ -108,6 +116,7 @@ func (a *App) ready() {
 	a.home = newHomeWindow(a)
 	a.initTray()
 	a.startLoops()
+	a.restoreDetailWindows()
 	a.checkUpdatesAutomatically()
 }
 
@@ -232,11 +241,19 @@ func (a *App) attachPage(p childPage) {
 	key := p.pageKey()
 	a.windows[key] = p
 	p.pageWindow().OnClose(func(*mygo.CloseEvent) {
-		if current, ok := a.windows[key]; ok && current == p {
-			delete(a.windows, key)
-			p.cleanup()
-		}
+		a.handlePageClosed(key, p)
 	})
+}
+
+func (a *App) handlePageClosed(key string, p childPage) {
+	if current, ok := a.windows[key]; !ok || current != p {
+		return
+	}
+	if detail, ok := p.(*messagePage); ok {
+		detail.onClosed()
+	}
+	delete(a.windows, key)
+	p.cleanup()
 }
 
 func (a *App) cleanupPages() {
@@ -245,6 +262,44 @@ func (a *App) cleanupPages() {
 	}
 	for _, p := range a.windows {
 		p.cleanup()
+	}
+}
+
+// persistDetailStates snapshots every open data detail while its native
+// window still exists. MyGo writes the matching geometry separately using
+// the StateKey assigned when the window was created.
+func (a *App) persistDetailStates() {
+	if a.detailStates == nil {
+		return
+	}
+	for _, p := range a.windows {
+		if detail, ok := p.(*messagePage); ok {
+			detail.saveDetailState(true, false)
+		}
+	}
+	if err := a.detailStates.flush(); err != nil {
+		log.Printf("保存数据详情状态失败: %v", err)
+	}
+}
+
+// restoreDetailWindows reopens only data details that were open when the
+// app last exited. A record whose message is gone, or is no longer a data
+// message, is stale and is removed from the state file.
+func (a *App) restoreDetailWindows() {
+	if a.detailStates == nil {
+		return
+	}
+	for _, id := range a.detailStates.openIDs() {
+		m := a.core.GetMessage(id)
+		if m.ID == 0 || !isDataMessageType(m.Type) {
+			a.detailStates.remove(id, true)
+			continue
+		}
+		key := "message:" + strconv.FormatUint(uint64(id), 10)
+		if _, ok := a.windows[key]; ok {
+			continue
+		}
+		a.attachPage(newMessagePage(a, id))
 	}
 }
 

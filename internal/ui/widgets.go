@@ -98,6 +98,18 @@ func floatingCircle(icon, tooltip string, onClick func()) ui.Element {
 // Keeping the final slots fixed and moving only the pose reproduces that
 // without ever changing the dock's layout.
 func floatingCircleMoving(icon, tooltip string, travel float32, onClick func()) ui.Element {
+	return floatingCircleDynamicMoving(
+		func() string { return icon },
+		func() string { return tooltip },
+		travel,
+		onClick,
+	)
+}
+
+// floatingCircleDynamicMoving is the reactive form of the floating button.
+// It keeps one element while its icon and accessible label follow a signal,
+// so a state change does not restart the hover animation.
+func floatingCircleDynamicMoving(icon, tooltip func() string, travel float32, onClick func()) ui.Element {
 	return ui.Box().Focusable().Role(ui.RoleButton).Label(tooltip).Tooltip(tooltip).
 		Style(s.Width(42), s.Height(42), s.Radius(21), s.Background(primaryColor),
 			s.Align(s.Center), s.Justify(s.Center), s.Shadow(s.BoxShadow{X: 1, Y: 2, Blur: 6, Color: s.RGBA(0, 0, 0, 0.10)}),
@@ -108,7 +120,7 @@ func floatingCircleMoving(icon, tooltip string, travel float32, onClick func()) 
 			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 300 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
 			s.Enter(s.Opacity(0), s.Y(travel)), s.Exit(s.Opacity(0), s.Y(travel))).
 		OnClick(onClick).Children(func() {
-		ui.Image(func() ui.ImageSource { return nativeIcon(icon) }).Style(s.Width(20), s.Height(20))
+		ui.Image(func() ui.ImageSource { return nativeIcon(icon()) }).Style(s.Width(20), s.Height(20))
 	})
 }
 
@@ -158,6 +170,11 @@ func floatingDock(right, bottom, openHeight float32, hover *ui.Signal[bool], chi
 // just as the last .button-cirle did with z-index: 3 in the web UI.
 func floatingCircleAt(icon, tooltip string, bottom float32, onClick func()) ui.Element {
 	return floatingCircleMoving(icon, tooltip, bottom, onClick).Style(s.Position(s.Absolute), s.Right(0), s.Bottom(bottom))
+}
+
+// floatingCircleDynamicAt places a stateful button in a fixed dock slot.
+func floatingCircleDynamicAt(icon, tooltip func() string, bottom float32, onClick func()) ui.Element {
+	return floatingCircleDynamicMoving(icon, tooltip, bottom, onClick).Style(s.Position(s.Absolute), s.Right(0), s.Bottom(bottom))
 }
 
 func shortDate(input string) string {
