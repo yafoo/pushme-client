@@ -41,7 +41,6 @@ func newNoteEditorPage(app *App, id uint) *noteEditorPage {
 	}
 	p.frame = newWindowFrame(title)
 	opts := windowDefaults(title)
-	opts.BackgroundColor = "#FFF8E1"
 	opts.Content = ui.View(p.frame.wrap(p.view))
 	p.win = newRoundedWindow(opts)
 	p.frame.attach(p.win)
@@ -54,7 +53,7 @@ func (p *noteEditorPage) cleanup()                 {}
 func (p *noteEditorPage) onEvent(core.Event)       {}
 
 func (p *noteEditorPage) view() {
-	ui.Column().Style(fillStyle, s.Padding(8), s.Gap(8), s.Background(noteColor)).Children(func() {
+	ui.Column().Style(fillStyle, s.Padding(8), s.Gap(8), s.Background(pageColor)).Children(func() {
 		ui.TextInput(p.title).Placeholder("标题").Label("标题").Style(s.Width(s.Fill), s.Height(34), s.Padding(5, 8),
 			s.Background(cardColor), s.Radius(3), s.TextColor(noteInk))
 		ui.TextArea(p.content).Placeholder("内容（支持 Markdown 格式）").Label("内容").

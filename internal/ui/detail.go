@@ -26,7 +26,7 @@ const (
 	// resize frame lies outside that square and does not change its aspect.
 	compactDetailContentSize = 300
 	compactDetailMinSize     = 160
-	compactChartPadding      = 16
+	compactDetailPadding     = 8
 )
 
 var detailMarkdown = markdown.Options{
@@ -328,7 +328,11 @@ func (p *messagePage) view() {
 		}
 	}).Children(func() {
 		if needsWebView(m) {
-			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 8, 6, 8), s.Gap(0)).Children(func() {
+			padding := s.Padding(0, 8, 6, 8)
+			if isDataMessageType(m.Type) {
+				padding = s.Padding(compactDetailPadding)
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), padding, s.Gap(0)).Children(func() {
 				p.header(titleColor, dateColor)
 				ui.Dynamic(func() {
 					if v := p.rich.Get(); v != nil {
@@ -342,7 +346,7 @@ func (p *messagePage) view() {
 			// A chart needs no article footer or scrolling. Give it a fixed
 			// breathing space inside the rounded page, then fit its square
 			// canvas to whatever rectangle the native resize leaves behind.
-			ui.Column().Style(fillStyle, s.Background(bg), s.Padding(compactChartPadding),
+			ui.Column().Style(fillStyle, s.Background(bg), s.Padding(compactDetailPadding),
 				s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 				ui.Dynamic(func() {
 					current := p.msg.Get()
@@ -352,8 +356,12 @@ func (p *messagePage) view() {
 				})
 			})
 		} else {
+			padding := s.Padding(0, 8, 80, 8)
+			if isDataMessageType(m.Type) {
+				padding = s.Padding(compactDetailPadding)
+			}
 			ui.ScrollView().Style(fillStyle, s.Background(bg)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(0, 8, 80, 8)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), padding).Children(func() {
 					p.header(titleColor, dateColor)
 					// Rebuild only the message body when onEvent publishes a
 					// new snapshot. The scroll view and header keep their

@@ -137,9 +137,9 @@ func TestCompactChartFitsSquareContentWithoutScrolling(t *testing.T) {
 			if !ok {
 				t.Fatalf("chart was not rendered: %q", tt.Texts())
 			}
-			wantSide := float32(compactDetailContentSize - 2*compactChartPadding)
-			if chart.X != compactChartPadding || chart.Y != compactChartPadding || chart.W != wantSide || chart.H != wantSide {
-				t.Fatalf("compact chart bounds = %+v, want a %v×%v square inset by %d DIPs", chart, wantSide, wantSide, compactChartPadding)
+			wantSide := float32(compactDetailContentSize - 2*compactDetailPadding)
+			if chart.X != compactDetailPadding || chart.Y != compactDetailPadding || chart.W != wantSide || chart.H != wantSide {
+				t.Fatalf("compact chart bounds = %+v, want a %v×%v square inset by %d DIPs", chart, wantSide, wantSide, compactDetailPadding)
 			}
 
 			tt.MoveTo(ui.Point{X: 150, Y: 150})
@@ -186,12 +186,12 @@ func TestCompactChartFitsAndCentersAfterFreeResize(t *testing.T) {
 		width, height  int
 		layout, canvas ui.Rect
 	}{
-		{"default-square", 300, 300, ui.Rect{X: 16, Y: 16, W: 268, H: 268}, ui.Rect{X: 16, Y: 16, W: 268, H: 268}},
-		{"wider-than-tall", 396, 300, ui.Rect{X: 16, Y: 16, W: 364, H: 268}, ui.Rect{X: 64, Y: 16, W: 268, H: 268}},
-		{"very-wide", 500, 300, ui.Rect{X: 16, Y: 16, W: 468, H: 268}, ui.Rect{X: 116, Y: 16, W: 268, H: 268}},
-		{"taller-than-wide", 300, 396, ui.Rect{X: 16, Y: 64, W: 268, H: 268}, ui.Rect{X: 16, Y: 64, W: 268, H: 268}},
-		{"large-square", 396, 500, ui.Rect{X: 16, Y: 68, W: 364, H: 364}, ui.Rect{X: 16, Y: 68, W: 364, H: 364}},
-		{"minimum", 160, 160, ui.Rect{X: 16, Y: 16, W: 128, H: 128}, ui.Rect{X: 16, Y: 16, W: 128, H: 128}},
+		{"default-square", 300, 300, ui.Rect{X: 8, Y: 8, W: 284, H: 284}, ui.Rect{X: 8, Y: 8, W: 284, H: 284}},
+		{"wider-than-tall", 396, 300, ui.Rect{X: 8, Y: 8, W: 380, H: 284}, ui.Rect{X: 56, Y: 8, W: 284, H: 284}},
+		{"very-wide", 500, 300, ui.Rect{X: 8, Y: 8, W: 484, H: 284}, ui.Rect{X: 108, Y: 8, W: 284, H: 284}},
+		{"taller-than-wide", 300, 396, ui.Rect{X: 8, Y: 56, W: 284, H: 284}, ui.Rect{X: 8, Y: 56, W: 284, H: 284}},
+		{"large-square", 396, 500, ui.Rect{X: 8, Y: 60, W: 380, H: 380}, ui.Rect{X: 8, Y: 60, W: 380, H: 380}},
+		{"minimum", 160, 160, ui.Rect{X: 8, Y: 8, W: 144, H: 144}, ui.Rect{X: 8, Y: 8, W: 144, H: 144}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _, _ := newCompactDetailTester(t, db.Msg{
@@ -271,6 +271,9 @@ func TestDataDetailFloatingCaptionSlidesOverContentAndFollowsLiveUpdates(t *test
 	bodyBefore, ok := tt.Find(content)
 	if !ok {
 		t.Fatal("data detail body has no bounds")
+	}
+	if bodyBefore.X != compactDetailPadding || bodyBefore.Y != compactDetailPadding {
+		t.Fatalf("data body starts at (%v,%v), want %d DIPs from both page edges", bodyBefore.X, bodyBefore.Y, compactDetailPadding)
 	}
 	if bodyBefore.Y >= titleBarHeight {
 		t.Fatalf("test body starts at y=%v, expected it beneath the floating caption", bodyBefore.Y)
@@ -392,5 +395,27 @@ func TestDataDetailFloatingCaptionSlidesOverContentAndFollowsLiveUpdates(t *test
 	tt.Advance(220 * time.Millisecond)
 	if visibleTitleBarHeight(t, tt) != titleBarHeight || !tt.HasText("更新后的传感器") {
 		t.Fatal("caption did not reopen on re-entry")
+	}
+}
+
+func TestNoteEditorKeepsWhiteCardsOnTheRegularWindowBackground(t *testing.T) {
+	p := &noteEditorPage{
+		title: ui.NewSignal(""), content: ui.NewSignal(""), notice: ui.NewSignal(""), confirm: ui.NewSignal(false),
+	}
+	tt := ui.NewTester(p.view, defaultWindowWidth, defaultWindowHeight)
+	tt.Frame()
+	img := tt.Image()
+	if got := pixelAt(t, img, 4, 4); got != solid(pageColor) {
+		t.Fatalf("note editor page background = %v, want the regular window background %v", got, solid(pageColor))
+	}
+	if got := windowDefaults("新建便签").BackgroundColor; got != "#f5f5f5" {
+		t.Fatalf("note editor window background = %q, want regular window background", got)
+	}
+	title, ok := tt.Find("标题")
+	if !ok {
+		t.Fatalf("note editor title field was not rendered: %q", tt.Texts())
+	}
+	if title.X != 8 || title.Y != 8 {
+		t.Fatalf("note editor title field = %+v, want the 8-DIP content inset", title)
 	}
 }
