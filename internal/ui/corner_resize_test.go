@@ -39,11 +39,11 @@ func TestDataDetailUsesNativeCornersWithoutFloatingGrip(t *testing.T) {
 	}
 
 	p.setCornerRadius(160)
-	if got := p.corners.effectiveRadius(); got != 150 {
-		t.Fatalf("radius at content limit = %d, want 150 for square 300×300 content", got)
+	if got := p.corners.effectiveRadius(); got != 100 {
+		t.Fatalf("radius at content limit = %d, want 100 for square 200×200 content", got)
 	}
-	if got := applied[len(applied)-1]; got != 150 {
-		t.Fatalf("native radius at content limit = %d, want 150", got)
+	if got := applied[len(applied)-1]; got != 100 {
+		t.Fatalf("native radius at content limit = %d, want 100", got)
 	}
 	p.setCornerRadius(500)
 	if len(applied) != 2 {
@@ -65,16 +65,16 @@ func TestDataDetailUsesNativeCornersWithoutFloatingGrip(t *testing.T) {
 func TestCornerRadiusFitsContentAndIgnoresInvalidDimensions(t *testing.T) {
 	corners := newWindowCornerResize()
 	corners.fit(compactDetailContentSize, compactDetailContentSize)
-	if corners.limit != 150 {
-		t.Fatalf("300-DIP window content limit = %d, want 150", corners.limit)
+	if corners.limit != 100 {
+		t.Fatalf("200-DIP window content limit = %d, want 100", corners.limit)
 	}
 	if !corners.setRadius(160) {
 		t.Fatal("raising radius to the content limit was ignored")
 	}
-	if got := corners.effectiveRadius(); got != 150 {
-		t.Fatalf("clamped radius = %d, want 150", got)
+	if got := corners.effectiveRadius(); got != 100 {
+		t.Fatalf("clamped radius = %d, want 100", got)
 	}
-	if corners.setRadius(150) {
+	if corners.setRadius(100) {
 		t.Fatal("setting the same effective radius reported a change")
 	}
 

@@ -183,13 +183,17 @@ func (f *windowFrame) captionBar(title, date func() string, floating bool) {
 				})
 			})
 		}
-		f.captionButton("window-minimize", "最小化", false, func() {
-			if f.win != nil {
-				f.win.Minimize()
-			}
-		}, func(p *ui.Painter, r ui.Rect) {
-			drawCaptionGlyph(p, r, captionMinimize, false)
-		})
+		// Compact details stay out of the taskbar, so minimizing their
+		// floating caption would leave no visible way to bring them back.
+		if !floating {
+			f.captionButton("window-minimize", "最小化", false, func() {
+				if f.win != nil {
+					f.win.Minimize()
+				}
+			}, func(p *ui.Painter, r ui.Rect) {
+				drawCaptionGlyph(p, r, captionMinimize, false)
+			})
+		}
 		maximizeLabel := func() string {
 			if f.maximized.Get() {
 				return "还原"

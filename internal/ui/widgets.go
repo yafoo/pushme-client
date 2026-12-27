@@ -110,9 +110,17 @@ func floatingCircleMoving(icon, tooltip string, travel float32, onClick func()) 
 // It keeps one element while its icon and accessible label follow a signal,
 // so a state change does not restart the hover animation.
 func floatingCircleDynamicMoving(icon, tooltip func() string, travel float32, onClick func()) ui.Element {
+	return floatingCircleDynamicSized(icon, tooltip, travel, 42, 20, onClick)
+}
+
+// floatingCircleDynamicSized is the common implementation for floating
+// actions. Compact details scale the diameter, glyph and shadow together as
+// their content height drops below the 300-DIP reference height.
+func floatingCircleDynamicSized(icon, tooltip func() string, travel, diameter, iconSize float32, onClick func()) ui.Element {
+	shadowScale := diameter / 42
 	return ui.Box().Focusable().Role(ui.RoleButton).Label(tooltip).Tooltip(tooltip).
-		Style(s.Width(42), s.Height(42), s.Radius(21), s.Background(primaryColor),
-			s.Align(s.Center), s.Justify(s.Center), s.Shadow(s.BoxShadow{X: 1, Y: 2, Blur: 6, Color: s.RGBA(0, 0, 0, 0.10)}),
+		Style(s.Width(diameter), s.Height(diameter), s.Radius(diameter/2), s.Background(primaryColor),
+			s.Align(s.Center), s.Justify(s.Center), s.Shadow(s.BoxShadow{X: 1 * shadowScale, Y: 2 * shadowScale, Blur: 6 * shadowScale, Color: s.RGBA(0, 0, 0, 0.10)}),
 			s.Hover(s.Opacity(0.8)),
 			// Both directions use the same pose relative to the resting
 			// slot: opacity 0 at the dock's bottom slot, opacity 1 once
@@ -120,7 +128,7 @@ func floatingCircleDynamicMoving(icon, tooltip func() string, travel float32, on
 			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 300 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
 			s.Enter(s.Opacity(0), s.Y(travel)), s.Exit(s.Opacity(0), s.Y(travel))).
 		OnClick(onClick).Children(func() {
-		ui.Image(func() ui.ImageSource { return nativeIcon(icon()) }).Style(s.Width(20), s.Height(20))
+		ui.Image(func() ui.ImageSource { return nativeIcon(icon()) }).Style(s.Width(iconSize), s.Height(iconSize))
 	})
 }
 
@@ -154,10 +162,22 @@ func floatingDockStyle(right, bottom float32) s.Attr {
 // between buttons does not close the dock; buttons are painted after it and
 // therefore remain the hit targets in their own slots.
 func floatingDock(right, bottom, openHeight float32, hover *ui.Signal[bool], children func()) ui.Element {
-	return ui.Box().Style(floatingDockStyle(right, bottom)).
+	return floatingDockSized(right, bottom, 42, openHeight, hover, children)
+}
+
+// floatingDockSized is the scalable form of floatingDock. Every part of the
+// hit area follows the button diameter so the scaled dock stays as easy to
+// enter as the full-size one.
+func floatingDockSized(right, bottom, diameter, openHeight float32, hover *ui.Signal[bool], children func()) ui.Element {
+	style := s.Of(
+		s.Position(s.Absolute), s.Right(right), s.Bottom(bottom), s.Width(diameter), s.Height(diameter),
+		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 500 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
+		s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)),
+	)
+	return ui.Box().Style(style).
 		OnHover(func(in bool) { hover.Set(in) }).Children(func() {
 		ui.Show(hover, func() {
-			ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Bottom(0), s.Width(42), s.Height(openHeight)).Key("hover-area")
+			ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Bottom(0), s.Width(diameter), s.Height(openHeight)).Key("hover-area")
 		})
 		children()
 	})
@@ -175,6 +195,19 @@ func floatingCircleAt(icon, tooltip string, bottom float32, onClick func()) ui.E
 // floatingCircleDynamicAt places a stateful button in a fixed dock slot.
 func floatingCircleDynamicAt(icon, tooltip func() string, bottom float32, onClick func()) ui.Element {
 	return floatingCircleDynamicMoving(icon, tooltip, bottom, onClick).Style(s.Position(s.Absolute), s.Right(0), s.Bottom(bottom))
+}
+
+// floatingCircleSizedAt places a scaled, statically labelled dock button.
+func floatingCircleSizedAt(icon, tooltip string, bottom, diameter, iconSize float32, onClick func()) ui.Element {
+	return floatingCircleDynamicSizedAt(
+		func() string { return icon }, func() string { return tooltip }, bottom, diameter, iconSize, onClick,
+	)
+}
+
+// floatingCircleDynamicSizedAt places a scaled, stateful dock button.
+func floatingCircleDynamicSizedAt(icon, tooltip func() string, bottom, diameter, iconSize float32, onClick func()) ui.Element {
+	return floatingCircleDynamicSized(icon, tooltip, bottom, diameter, iconSize, onClick).
+		Style(s.Position(s.Absolute), s.Right(0), s.Bottom(bottom))
 }
 
 func shortDate(input string) string {

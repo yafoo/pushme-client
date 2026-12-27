@@ -8,6 +8,7 @@ import (
 	"log"
 	"math"
 	rand "math/rand/v2"
+	"time"
 
 	"PushMe/internal/core"
 	db "PushMe/internal/models"
@@ -22,12 +23,23 @@ import (
 
 const (
 	// Compact details use the same content-size convention as every other
-	// window: the visible page starts at 300×300. The transparent native
+	// window: the visible page starts at 200×200. The transparent native
 	// resize frame lies outside that square and does not change its aspect.
-	compactDetailContentSize = 300
+	compactDetailContentSize = 200
 	compactDetailMinSize     = 32
 	compactDetailPadding     = 8
+	// Floating actions keep their full size at this content height and
+	// shrink proportionally as the detail gets shorter.
+	compactDetailScaleHeight   = 300
+	compactDetailSizeHintHold  = 700 * time.Millisecond
+	compactDetailSizeHintEnter = 100 * time.Millisecond
+	compactDetailSizeHintExit  = 120 * time.Millisecond
 )
+
+type detailWindowSize struct {
+	width  int
+	height int
+}
 
 var detailMarkdown = markdown.Options{
 	PreserveLineBreaks: true,
@@ -112,6 +124,13 @@ type messagePage struct {
 	pinApplier func(bool)
 	// geometryReset is the test seam for restoring the default bounds.
 	geometryReset func()
+	// dataSize follows the visible content box while the native window is
+	// resized. The floating dock reads it to scale below the reference height.
+	dataSize *ui.Signal[detailWindowSize]
+	// sizeHint shows the transient width × height badge in the page center.
+	sizeHint        *ui.Signal[bool]
+	uiCtx           *ui.Context
+	resizeHintTimer func()
 }
 
 // needsWebView picks the native renderer whenever the message does not need
@@ -143,6 +162,8 @@ func newMessagePage(app *App, id uint) *messagePage {
 		toolsHover: ui.NewSignal(false),
 		pinned:     ui.NewSignal(state.AlwaysOnTop),
 		corners:    newWindowCornerResize(),
+		dataSize:   ui.NewSignal(detailWindowSize{width: compactDetailContentSize, height: compactDetailContentSize}),
+		sizeHint:   ui.NewSignal(false),
 	}
 	p.frame = newWindowFrame("消息内容")
 	compact := isDataMessageType(m.Type)
@@ -161,15 +182,19 @@ func newMessagePage(app *App, id uint) *messagePage {
 		// The platform hook below exempts straight edges, so they resize the
 		// window freely. The bottom-left corner remains a radius drag; the
 		// other three diagonal corners keep the square content.
-		if width, height := p.win.ContentSize(); width > 0 && height > 0 {
-			p.win.SetAspectRatio(float64(width) / float64(height))
-		}
+		//
+		// Do not derive this ratio from ContentSize() here: before the frame
+		// hook is installed MyGo still reports its 16x8 resize padding as
+		// missing client area (184x192 for a 200x200 window at 100% scale).
+		// The visible page is square once the hook runs.
+		p.win.SetAspectRatio(1)
 		p.syncDataWindowShape()
-		p.win.OnResize(p.syncDataWindowShape)
+		p.win.OnResize(p.handleDataWindowResize)
 		p.win.OnMaximize(func() { p.applyWindowCornerRadius(0) })
 		p.win.OnUnmaximize(p.syncDataWindowShape)
-		if stop, err := platform.InstallWindowCornerRadiusDrag(
+		if stop, err := platform.InstallWindowCornerRadiusDragWithMinimum(
 			p.win.NativeHandle(), p.corners.effectiveRadius, p.setCornerRadius,
+			compactDetailMinSize, compactDetailMinSize,
 		); err != nil {
 			log.Printf("启用消息窗口原生圆角拖动失败: %v", err)
 		} else {
@@ -202,7 +227,7 @@ func messageWindowOptions(m db.Msg) mygo.WindowOptions {
 
 // messageWindowOptionsFor keeps a compact detail no wider than the main
 // window, including when the user has narrowed that window. The normal
-// 300-DIP main window gives the compact detail its 300-DIP square default.
+// 300-DIP main window gives the compact detail its 200-DIP square default.
 func messageWindowOptionsFor(m db.Msg, homeWidth int) mygo.WindowOptions {
 	opts := windowDefaults("消息内容")
 	if isDataMessageType(m.Type) {
@@ -266,13 +291,25 @@ func (p *messagePage) setCornerRadius(radius int) {
 	p.saveDetailState(true, false)
 }
 
-// syncDataWindowShape applies this window's radius after a resize or restore.
-// Maximized windows meet the screen edges without gaps, but retain the radius
-// they will have again when restored.
+// syncDataWindowShape applies this window's radius after a restore or an
+// initial placement. It records the real content size without announcing it.
 func (p *messagePage) syncDataWindowShape() {
+	p.updateDataWindowShape(false)
+}
+
+// handleDataWindowResize is the native resize callback. It publishes the new
+// size immediately so the dock and the center badge follow the drag in real
+// time, then keeps the native corner radius in sync.
+func (p *messagePage) handleDataWindowResize() {
+	p.updateDataWindowShape(true)
+}
+
+func (p *messagePage) updateDataWindowShape(showSizeHint bool) {
 	if p.win == nil || p.corners == nil {
 		return
 	}
+	width, height := p.win.ContentSize()
+	p.recordDataWindowSize(width, height, showSizeHint)
 	if p.win.IsMaximized() {
 		p.applyWindowCornerRadius(0)
 		return
@@ -280,13 +317,63 @@ func (p *messagePage) syncDataWindowShape() {
 	// Shape the visible content, not the transparent native resize padding
 	// around it. At radius zero this gives the same width and edge treatment
 	// as a rounded window instead of restoring a separate system shadow.
-	width, height := p.win.ContentSize()
 	before := p.corners.radius
 	p.corners.fit(width, height)
 	if p.corners.radius != before {
 		p.saveDetailState(true, false)
 	}
 	p.applyWindowCornerRadius(p.corners.effectiveRadius())
+}
+
+// recordDataWindowSize publishes a real content-size change. Repeated resize
+// events with the same dimensions do not restart the hint's dismissal timer.
+func (p *messagePage) recordDataWindowSize(width, height int, showHint bool) {
+	if width <= 0 || height <= 0 {
+		return
+	}
+	if p.dataSize == nil {
+		p.dataSize = ui.NewSignal(detailWindowSize{})
+	}
+	size := detailWindowSize{width: width, height: height}
+	if p.dataSize.Get() == size {
+		return
+	}
+	p.dataSize.Set(size)
+	if showHint {
+		p.showDataSizeHint()
+	}
+}
+
+func (p *messagePage) showDataSizeHint() {
+	if p.uiCtx == nil {
+		return
+	}
+	if p.sizeHint == nil {
+		p.sizeHint = ui.NewSignal(false)
+	}
+	if p.resizeHintTimer != nil {
+		p.resizeHintTimer()
+		p.resizeHintTimer = nil
+	}
+	p.sizeHint.Set(true)
+	p.resizeHintTimer = p.uiCtx.After(compactDetailSizeHintHold, func() {
+		p.resizeHintTimer = nil
+		p.sizeHint.Set(false)
+	})
+}
+
+// detailToolsScale returns the factor for the floating actions. Full size is
+// kept at and above 300 DIPs; shorter details shrink in direct proportion to
+// their content height.
+func (p *messagePage) detailToolsScale() float32 {
+	if p.dataSize == nil {
+		return 1
+	}
+	height := p.dataSize.Get().height
+	if height <= 0 || height >= compactDetailScaleHeight {
+		return 1
+	}
+	return float32(height) / compactDetailScaleHeight
 }
 
 func (p *messagePage) setPinned(pinned bool) {
@@ -316,21 +403,43 @@ func (p *messagePage) resetDetailState() {
 	if p.geometryReset != nil {
 		p.geometryReset()
 	} else if p.win != nil {
-		if p.win.IsFullScreen() {
-			p.win.SetFullScreen(false)
-		}
-		if p.win.IsMaximized() {
-			p.win.Unmaximize()
-		}
 		size := compactDetailContentSize
 		if width := p.app.homeWidth(); width > 0 && width < size {
 			size = width
 		}
-		p.win.SetContentSize(size, size)
-		p.win.Center()
+		resetDataDetailWindowBounds(p.win, size)
 	}
 	p.applyWindowCornerRadius(p.corners.effectiveRadius())
 	p.saveDetailState(true, true)
+}
+
+// dataDetailWindowGeometry is the part of *mygo.Window used to restore a data
+// detail's bounds. Keeping it an interface lets the reset test verify which
+// sizing operation production code uses.
+type dataDetailWindowGeometry interface {
+	IsFullScreen() bool
+	SetFullScreen(bool)
+	IsMaximized() bool
+	Unmaximize()
+	SetSize(int, int)
+	Center()
+}
+
+// resetDataDetailWindowBounds restores the visible square size, centered.
+//
+// The Windows frame hook makes the window rectangle equal to the visible
+// page. Use SetSize (the outer/visible size), never SetContentSize here:
+// MyGo's SetContentSize adds its captionless resize frame again, so resetting
+// a 200x200 detail to content size 200 produces a 216x208 window at 100%.
+func resetDataDetailWindowBounds(win dataDetailWindowGeometry, size int) {
+	if win.IsFullScreen() {
+		win.SetFullScreen(false)
+	}
+	if win.IsMaximized() {
+		win.Unmaximize()
+	}
+	win.SetSize(size, size)
+	win.Center()
 }
 
 // saveDetailState snapshots appearance and, for a normal close, marks the
@@ -393,6 +502,10 @@ func (p *messagePage) content() func() {
 }
 
 func (p *messagePage) cleanup() {
+	if p.resizeHintTimer != nil {
+		p.resizeHintTimer()
+		p.resizeHintTimer = nil
+	}
 	if p.stopDrag != nil {
 		p.stopDrag()
 		p.stopDrag = nil
@@ -422,6 +535,7 @@ func (p *messagePage) onEvent(ev core.Event) {
 }
 
 func (p *messagePage) view() {
+	p.uiCtx = ui.Current()
 	m := p.msg.Peek()
 	if m == nil {
 		return
@@ -520,8 +634,43 @@ func (p *messagePage) view() {
 				},
 			)
 		}
+		p.dataSizeHint(m)
 	})
 	p.confirmDialog()
+}
+
+// dataSizeHint is a small, non-interactive pill in the exact page center. It
+// is shown only while a compact detail's size is actively changing and fades
+// away shortly after the last resize event.
+func (p *messagePage) dataSizeHint(m *db.Msg) {
+	if p.sizeHint == nil || p.dataSize == nil || !isDataMessageType(m.Type) {
+		return
+	}
+	ui.Show(p.sizeHint, func() {
+		ui.Box().Style(
+			s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill),
+			s.Align(s.Center), s.Justify(s.Center),
+		).Children(func() {
+			ui.Box().Style(
+				s.Padding(4, 8), s.Radius(6), s.Background(s.RGBA(0, 0, 0, 0.68)),
+				ui.Animate(&ui.Transition{
+					Animation:    ui.Animation{Duration: compactDetailSizeHintEnter, Ease: ui.EaseOut},
+					ExitDuration: compactDetailSizeHintExit,
+					ExitEase:     ui.EaseIn,
+					Opacity:      true,
+				}),
+				s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)),
+			).Children(func() {
+				ui.Text(func() string {
+					size := p.dataSize.Get()
+					return fmt.Sprintf("%d × %d", size.width, size.height)
+				}).Style(
+					s.FontSize(12), s.FontWeight(s.Medium), s.LineHeight(1.2),
+					s.TextColor(s.Hex("#FFFFFF")), s.NoWrap(true),
+				)
+			})
+		})
+	})
 }
 
 func (p *messagePage) header(titleColor, dateColor s.Color) {
@@ -557,31 +706,50 @@ func (p *messagePage) header(titleColor, dateColor s.Color) {
 
 func (p *messagePage) floatingTools(m *db.Msg) {
 	ui.Show(p.pageHover, func() {
-		if m.Type == "note" {
-			floatingDock(15, 15, 192, p.toolsHover, func() {
-				ui.Show(p.toolsHover, func() {
-					floatingCircleAt("delete", "删除消息", 150, func() { p.confirm.Set(true) }).Key("delete")
-					floatingCircleAt("edit", "编辑便签", 100, func() { p.app.openNoteEditor(m.ID) }).Key("edit")
-					floatingCircleAt("refresh", "重置状态", 50, p.resetDetailState).Key("reset")
-				})
-				p.floatingPin(0)
+		if isDataMessageType(m.Type) {
+			// The dock's geometry and its entrance travel are constants of
+			// each button. Rebuild this small subtree when the live size
+			// factor changes so both the resting slots and the animation
+			// poses follow the scaled spacing.
+			ui.Dynamic(func() {
+				p.floatingToolsAtScale(m, p.detailToolsScale())
 			})
 			return
 		}
-		floatingDock(15, 15, 142, p.toolsHover, func() {
+		p.floatingToolsAtScale(m, 1)
+	})
+}
+
+func (p *messagePage) floatingToolsAtScale(m *db.Msg, scale float32) {
+	diameter := float32(42) * scale
+	iconSize := float32(20) * scale
+	right := float32(15) * scale
+	bottom := float32(15) * scale
+	slot := func(base float32) float32 { return base * scale }
+	if m.Type == "note" {
+		floatingDockSized(right, bottom, diameter, slot(192), p.toolsHover, func() {
 			ui.Show(p.toolsHover, func() {
-				floatingCircleAt("delete", "删除消息", 100, func() { p.confirm.Set(true) }).Key("delete")
-				floatingCircleAt("refresh", "重置状态", 50, p.resetDetailState).Key("reset")
+				floatingCircleSizedAt("delete", "删除消息", slot(150), diameter, iconSize, func() { p.confirm.Set(true) }).Key("delete")
+				floatingCircleSizedAt("edit", "编辑便签", slot(100), diameter, iconSize, func() { p.app.openNoteEditor(m.ID) }).Key("edit")
+				floatingCircleSizedAt("refresh", "重置状态", slot(50), diameter, iconSize, p.resetDetailState).Key("reset")
 			})
-			p.floatingPin(0)
+			p.floatingPin(0, diameter, iconSize)
 		})
+		return
+	}
+	floatingDockSized(right, bottom, diameter, slot(142), p.toolsHover, func() {
+		ui.Show(p.toolsHover, func() {
+			floatingCircleSizedAt("delete", "删除消息", slot(100), diameter, iconSize, func() { p.confirm.Set(true) }).Key("delete")
+			floatingCircleSizedAt("refresh", "重置状态", slot(50), diameter, iconSize, p.resetDetailState).Key("reset")
+		})
+		p.floatingPin(0, diameter, iconSize)
 	})
 }
 
 // floatingPin is the stateful floating action for always-on-top. The icon
 // and accessible label are derived from the same signal as the native window
 // flag, so the glyph changes in place without rebuilding the button.
-func (p *messagePage) floatingPin(bottom float32) ui.Element {
+func (p *messagePage) floatingPin(bottom, diameter, iconSize float32) ui.Element {
 	icon := func() string {
 		if p.pinned != nil && p.pinned.Get() {
 			return "pin_filled"
@@ -594,7 +762,7 @@ func (p *messagePage) floatingPin(bottom float32) ui.Element {
 		}
 		return "置顶"
 	}
-	return floatingCircleDynamicAt(icon, label, bottom, func() {
+	return floatingCircleDynamicSizedAt(icon, label, bottom, diameter, iconSize, func() {
 		p.setPinned(p.pinned == nil || !p.pinned.Get())
 	}).Key("pin")
 }

@@ -49,9 +49,13 @@ const (
 	// corners keep the normal Windows sizing gesture.
 	cornerRadiusDragHit = cornerHTBottomLeft
 
-	cornerGWLWndProc  = ^uintptr(3)  // GWLP_WNDPROC = -4
-	cornerGWLExStyle  = ^uintptr(19) // GWL_EXSTYLE = -20
-	cornerWSExLayered = 0x00080000
+	cornerGWLWndProc   = ^uintptr(3)  // GWLP_WNDPROC = -4
+	cornerGWLStyle     = ^uintptr(15) // GWL_STYLE = -16
+	cornerGWLExStyle   = ^uintptr(19) // GWL_EXSTYLE = -20
+	cornerWSExLayered  = 0x00080000
+	cornerWSPopup      = 0x80000000
+	cornerWSCaption    = 0x00C00000
+	cornerWSThickFrame = 0x00040000
 
 	cornerSWPNoSize       = 0x0001
 	cornerSWPNoMove       = 0x0002
@@ -81,6 +85,7 @@ var (
 	procCornerSetWindowPos     = cornerDragUser32.NewProc("SetWindowPos")
 	procCornerScreenToClient   = cornerDragUser32.NewProc("ScreenToClient")
 	procCornerGetClientRect    = cornerDragUser32.NewProc("GetClientRect")
+	procCornerGetWindowRect    = cornerDragUser32.NewProc("GetWindowRect")
 	cornerDragWndProcCallback  = windows.NewCallback(cornerDragWindowProc)
 	cornerDragHooks            sync.Map // HWND -> *cornerDragHook
 )
@@ -95,16 +100,25 @@ type cornerDragSession struct {
 	top       uintptr
 	getRadius func() int
 	setRadius func(int)
+	// topStyle is the caption-bearing style replaced for compact details.
+	// Zero means the window was already a popup and needs no restoration.
+	topStyle uintptr
 	// radiusDrag marks the compact data-detail gesture. Ordinary rounded
 	// windows use the same native hit testing but keep all four corners and
 	// every edge as normal window resizing.
 	radiusDrag bool
+	minWidth   int
+	minHeight  int
 
 	dragging    bool
 	corner      uintptr
 	startX      int32
 	startY      int32
 	startRadius int
+
+	resizing  bool
+	resizeHit uintptr
+	startRect windowShapeRect
 }
 
 // InstallWindowCornerRadiusDrag gives a frameless window a native bottom-left
@@ -120,6 +134,21 @@ type cornerDragSession struct {
 // the left button is released. getRadius and setRadius run on the UI thread.
 // The returned stop function restores the original window procedures.
 func InstallWindowCornerRadiusDrag(hwnd uintptr, getRadius func() int, setRadius func(int)) (func(), error) {
+	return installWindowCornerRadiusDrag(hwnd, getRadius, setRadius, 32, 32)
+}
+
+// InstallWindowCornerRadiusDragWithMinimum is InstallWindowCornerRadiusDrag
+// with the compact detail's minimum visible size. The hook implements the
+// edge and corner sizing itself because Windows will not let a native thick
+// frame shrink below its caption minimum.
+func InstallWindowCornerRadiusDragWithMinimum(hwnd uintptr, getRadius func() int, setRadius func(int), minWidth, minHeight int) (func(), error) {
+	if minWidth < 1 || minHeight < 1 {
+		return nil, errors.New("启用原生圆角拖动：最小尺寸必须为正数")
+	}
+	return installWindowCornerRadiusDrag(hwnd, getRadius, setRadius, minWidth, minHeight)
+}
+
+func installWindowCornerRadiusDrag(hwnd uintptr, getRadius func() int, setRadius func(int), minWidth, minHeight int) (func(), error) {
 	if hwnd == 0 {
 		return nil, errors.New("启用原生圆角拖动：窗口句柄为空")
 	}
@@ -129,7 +158,10 @@ func InstallWindowCornerRadiusDrag(hwnd uintptr, getRadius func() int, setRadius
 	if _, loaded := cornerDragHooks.Load(hwnd); loaded {
 		return nil, errors.New("启用原生圆角拖动：该窗口已经安装")
 	}
-	session := &cornerDragSession{top: hwnd, getRadius: getRadius, setRadius: setRadius, radiusDrag: true}
+	session := &cornerDragSession{
+		top: hwnd, getRadius: getRadius, setRadius: setRadius, radiusDrag: true,
+		minWidth: minWidth, minHeight: minHeight,
+	}
 	return session.install(hwnd)
 }
 
@@ -156,6 +188,18 @@ func InstallWindowRoundedFrame(hwnd uintptr, getRadius func() int) (func(), erro
 func (s *cornerDragSession) install(hwnd uintptr) (func(), error) {
 	if err := s.attach(hwnd); err != nil {
 		return nil, err
+	}
+	if s.radiusDrag {
+		// Windows enforces a 136x39 minimum on a native thick-frame window
+		// regardless of the smaller minimum supplied through
+		// WM_GETMINMAXINFO. That is larger than the compact detail's 32x32
+		// limit. Keep the maximize/minimize boxes, but use a popup without a
+		// thick frame and implement sizing in this hook. Ordinary rounded
+		// windows keep their original style and native resizing.
+		if err := s.usePopupSizingStyle(hwnd); err != nil {
+			s.stop()
+			return nil, err
+		}
 	}
 	// Native UI draws into a non-layered direct child. Layered children are
 	// MyGo's caption/top-edge overlays and already forward presses to the
@@ -195,6 +239,30 @@ func (s *cornerDragSession) install(hwnd uintptr) (func(), error) {
 	return func() { once.Do(s.stop) }, nil
 }
 
+func (s *cornerDragSession) usePopupSizingStyle(hwnd uintptr) error {
+	style, _, callErr := procCornerGetWindowLongPtr.Call(hwnd, cornerGWLStyle)
+	if style == 0 {
+		return fmt.Errorf("启用紧凑详情缩放：读取窗口样式失败：%w", callErr)
+	}
+	popupStyle := popupSizingStyle(style)
+	if popupStyle == style {
+		return nil
+	}
+	previous, _, callErr := procCornerSetWindowLongPtr.Call(hwnd, cornerGWLStyle, popupStyle)
+	if previous == 0 {
+		return fmt.Errorf("启用紧凑详情缩放：设置窗口样式失败：%w", callErr)
+	}
+	s.topStyle = style
+	return nil
+}
+
+// popupSizingStyle removes the caption and thick frame that make Windows
+// impose its 136x39 native sizing floor. The hook still supplies resize hit
+// codes and the maximize/minimize boxes remain available.
+func popupSizingStyle(style uintptr) uintptr {
+	return (style &^ (cornerWSCaption | cornerWSThickFrame)) | cornerWSPopup
+}
+
 func (s *cornerDragSession) attach(hwnd uintptr) error {
 	oldProc, _, callErr := procCornerSetWindowLongPtr.Call(hwnd, cornerGWLWndProc, cornerDragWndProcCallback)
 	if oldProc == 0 {
@@ -205,8 +273,9 @@ func (s *cornerDragSession) attach(hwnd uintptr) error {
 }
 
 func (s *cornerDragSession) stop() {
-	wasDragging := s.dragging
+	wasDragging := s.dragging || s.resizing
 	s.dragging = false
+	s.resizing = false
 	if wasDragging {
 		_, _, _ = procCornerReleaseCapture.Call()
 	}
@@ -217,6 +286,14 @@ func (s *cornerDragSession) stop() {
 		}
 		cornerDragHooks.Delete(key)
 		if alive, _, _ := procCornerIsWindow.Call(hook.hwnd); alive != 0 {
+			if hook.hwnd == s.top && s.topStyle != 0 {
+				_, _, _ = procCornerSetWindowLongPtr.Call(hook.hwnd, cornerGWLStyle, s.topStyle)
+				_, _, _ = procCornerSetWindowPos.Call(
+					hook.hwnd, 0, 0, 0, 0, 0,
+					cornerSWPNoSize|cornerSWPNoMove|cornerSWPNoZOrder|cornerSWPNoActivate|cornerSWPFrameChanged,
+				)
+				s.topStyle = 0
+			}
 			_, _, _ = procCornerSetWindowLongPtr.Call(hook.hwnd, cornerGWLWndProc, hook.oldProc)
 		}
 		return true
@@ -261,6 +338,20 @@ func (s *cornerDragSession) handle(hook *cornerDragHook, message, wParam, lParam
 				return 0, false
 			}
 		}
+		if s.resizing {
+			switch message {
+			case cornerWMMouseMove:
+				s.resizeMove(lParam)
+				return 0, true
+			case cornerWMLButtonUp:
+				s.resizeMove(lParam)
+				s.endResize()
+				return 0, true
+			case cornerWMCaptureChanged, cornerWMCancelMode:
+				s.resizing = false
+				return 0, false
+			}
+		}
 		switch message {
 		case cornerWMNCCalcSize:
 			// MyGo keeps the non-client frame of resizable windows so Windows
@@ -286,6 +377,9 @@ func (s *cornerDragSession) handle(hook *cornerDragHook, message, wParam, lParam
 			}
 		case cornerWMNCLButtonDown, cornerWMNCLButtonDblClk:
 			if s.radiusDrag && isCornerHit(wParam) && s.beginDrag(wParam, lParam) {
+				return 0, true
+			}
+			if s.beginResize(wParam, lParam) {
 				return 0, true
 			}
 		case cornerWMSizing:
@@ -470,7 +564,7 @@ func cornerRadiusDelta(corner uintptr, dx, dy int32, dpi int) int {
 }
 
 func (s *cornerDragSession) beginDrag(corner uintptr, lParam uintptr) bool {
-	if !s.radiusDrag || corner != cornerRadiusDragHit {
+	if !s.radiusDrag || s.resizing || corner != cornerRadiusDragHit {
 		return false
 	}
 	if maximized, _, _ := procCornerIsZoomed.Call(s.top); maximized != 0 {
@@ -501,4 +595,107 @@ func (s *cornerDragSession) move(lParam uintptr) {
 func (s *cornerDragSession) endDrag() {
 	s.dragging = false
 	_, _, _ = procCornerReleaseCapture.Call()
+}
+
+// beginResize starts our own sizing loop for the compact detail. Windows'
+// native loop enforces a 136x39 floor on a thick-frame window, even when the
+// requested minimum is smaller. The detail is a popup without a thick frame,
+// so its edges and three sizing corners are handled here while the pointer is
+// captured. Bottom-left remains the radius control.
+func (s *cornerDragSession) beginResize(hit uintptr, lParam uintptr) bool {
+	if !s.radiusDrag || s.dragging || hit == cornerRadiusDragHit {
+		return false
+	}
+	if !isCornerHit(hit) && !isEdgeHit(hit) {
+		return false
+	}
+	if maximized, _, _ := procCornerIsZoomed.Call(s.top); maximized != 0 {
+		return false
+	}
+	var rect windowShapeRect
+	if ok, _, _ := procCornerGetWindowRect.Call(s.top, uintptr(unsafe.Pointer(&rect))); ok == 0 {
+		return false
+	}
+	pt := messagePoint(lParam)
+	s.resizing = true
+	s.resizeHit = hit
+	s.startRect = rect
+	s.startX, s.startY = pt.x, pt.y
+	_, _, _ = procCornerSetCapture.Call(s.top)
+	return true
+}
+
+func (s *cornerDragSession) resizeMove(lParam uintptr) {
+	if !s.resizing {
+		return
+	}
+	pt := messagePoint(lParam)
+	if ok, _, _ := procWindowShapeClientToScr.Call(s.top, uintptr(unsafe.Pointer(&pt))); ok == 0 {
+		return
+	}
+	dpi, _, _ := procWindowShapeDPI.Call(s.top)
+	if dpi == 0 {
+		dpi = 96
+	}
+	minWidth := max(1, int(math.Round(float64(s.minWidth)*float64(dpi)/96)))
+	minHeight := max(1, int(math.Round(float64(s.minHeight)*float64(dpi)/96)))
+	rect := resizedWindowRect(s.startRect, s.resizeHit, pt.x-s.startX, pt.y-s.startY, minWidth, minHeight)
+	_, _, _ = procCornerSetWindowPos.Call(
+		s.top, 0,
+		uintptr(rect.left), uintptr(rect.top), uintptr(rect.right-rect.left), uintptr(rect.bottom-rect.top),
+		cornerSWPNoZOrder|cornerSWPNoActivate,
+	)
+}
+
+func (s *cornerDragSession) endResize() {
+	s.resizing = false
+	_, _, _ = procCornerReleaseCapture.Call()
+}
+
+// resizedWindowRect applies one pointer delta to the rectangle captured when
+// the gesture began. Straight edges move independently. The three sizing
+// corners keep their opposite corner fixed and preserve a square, just as
+// MyGo's native ratio handling did before the thick frame was removed. The
+// bottom-left radius gesture never reaches this function.
+func resizedWindowRect(start windowShapeRect, hit uintptr, dx, dy int32, minWidth, minHeight int) windowShapeRect {
+	left, top, right, bottom := int64(start.left), int64(start.top), int64(start.right), int64(start.bottom)
+	width, height := right-left, bottom-top
+	minW, minH := int64(max(1, minWidth)), int64(max(1, minHeight))
+	deltaX, deltaY := int64(dx), int64(dy)
+	switch hit {
+	case cornerHTLeft:
+		width = max(minW, width-deltaX)
+		left = right - width
+	case cornerHTRight:
+		width = max(minW, width+deltaX)
+		right = left + width
+	case cornerHTTop:
+		height = max(minH, height-deltaY)
+		top = bottom - height
+	case cornerHTBottom:
+		height = max(minH, height+deltaY)
+		bottom = top + height
+	case cornerHTTopLeft, cornerHTTopRight, cornerHTBottomRight:
+		proposedWidth, proposedHeight := width, height
+		if hit == cornerHTTopLeft {
+			proposedWidth = width - deltaX
+		} else {
+			proposedWidth = width + deltaX
+		}
+		if hit == cornerHTTopLeft || hit == cornerHTTopRight {
+			proposedHeight = height - deltaY
+		} else {
+			proposedHeight = height + deltaY
+		}
+		side := max(minW, minH, proposedWidth, proposedHeight)
+		switch hit {
+		case cornerHTTopLeft:
+			left, top = right-side, bottom-side
+		case cornerHTTopRight:
+			right, top = left+side, bottom-side
+		case cornerHTBottomRight:
+			right, bottom = left+side, top+side
+		}
+	}
+	return windowShapeRect{left: int32(left), top: int32(top), right: int32(right), bottom: int32(bottom)}
 }

@@ -30,6 +30,8 @@ func newCompactDetailTester(t *testing.T, m db.Msg) (*messagePage, *ui.Tester, *
 		toolsHover: ui.NewSignal(false),
 		pinned:     ui.NewSignal(false),
 		corners:    newWindowCornerResize(),
+		dataSize:   ui.NewSignal(detailWindowSize{width: compactDetailContentSize, height: compactDetailContentSize}),
+		sizeHint:   ui.NewSignal(false),
 	}
 	// Compact details request a square outer size. The native frame hook makes
 	// the page fill it, never leaving a short bottom strip that turns the page
@@ -66,7 +68,18 @@ func accessLabelCount(tt *ui.Tester, label string) int {
 	return count
 }
 
+func dataDetailPinCenter(p *messagePage, width, height float32) ui.Point {
+	scale := p.detailToolsScale()
+	return ui.Point{
+		X: width - 15*scale - 21*scale,
+		Y: height - 15*scale - 21*scale,
+	}
+}
+
 func TestDataDetailWindowOptionsAndNonDataDefaults(t *testing.T) {
+	if compactDetailContentSize != 200 || compactDetailScaleHeight != 300 {
+		t.Fatalf("compact detail default/reference = %d/%d, want 200/300", compactDetailContentSize, compactDetailScaleHeight)
+	}
 	if compactDetailMinSize != 32 {
 		t.Fatalf("compact detail minimum = %d, want 32", compactDetailMinSize)
 	}
@@ -112,8 +125,9 @@ func TestDataDetailWindowOptionsAndNonDataDefaults(t *testing.T) {
 		want      int
 	}{
 		{homeWidth: 0, want: compactDetailContentSize},
-		{homeWidth: 280, want: 280},
-		{homeWidth: 300, want: 300},
+		{homeWidth: 180, want: 180},
+		{homeWidth: 280, want: compactDetailContentSize},
+		{homeWidth: 300, want: compactDetailContentSize},
 		{homeWidth: 320, want: compactDetailContentSize},
 		{homeWidth: 480, want: compactDetailContentSize},
 	} {
@@ -396,16 +410,19 @@ func TestDataDetailFloatingCaptionSlidesOverContentAndFollowsLiveUpdates(t *test
 	if dateRect.X != titleRect.X {
 		t.Fatalf("timestamp is not aligned with the title: title=%+v date=%+v", titleRect, dateRect)
 	}
-	if !tt.DragRegionAt(ui.Point{X: 112, Y: 16}) {
+	if !tt.DragRegionAt(ui.Point{X: 90, Y: 16}) {
 		t.Fatal("floating caption does not act as a native drag region")
 	}
-	for _, label := range []string{"最小化", "最大化", "关闭"} {
+	for _, label := range []string{"最大化", "关闭"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("floating caption is missing %q: %q", label, tt.Texts())
 		}
 		if got := accessLabelCount(tt, label); got != 1 {
 			t.Fatalf("data detail exposes %d %q buttons, want one floating caption", got, label)
 		}
+	}
+	if _, ok := tt.Find("最小化"); ok {
+		t.Fatal("data detail exposes a minimize button that would hide its taskbar-less window")
 	}
 	if got := accessLabelCount(tt, title); got != 1 {
 		t.Fatalf("data detail exposes %d copies of title %q, want one", got, title)
@@ -415,7 +432,7 @@ func TestDataDetailFloatingCaptionSlidesOverContentAndFollowsLiveUpdates(t *test
 	}
 
 	// Moving from the page onto the overlay must not make it retract.
-	tt.MoveTo(ui.Point{X: 112, Y: 16})
+	tt.MoveTo(ui.Point{X: 90, Y: 16})
 	tt.Advance(100 * time.Millisecond)
 	if !p.pageHover.Get() || visibleTitleBarHeight(t, tt) != titleBarHeight {
 		t.Fatal("moving onto the floating caption closed it")
@@ -537,7 +554,7 @@ func TestDataDetailPinTogglesTopmostAndShowsState(t *testing.T) {
 	}
 	// Hover the bottom pin; like the home dock, this reveals the upper
 	// actions while the bottom button stays fixed.
-	tt.MoveTo(ui.Point{X: 264, Y: 264})
+	tt.MoveTo(dataDetailPinCenter(p, compactDetailContentSize, compactDetailContentSize))
 	if !p.toolsHover.Get() {
 		t.Fatal("hovering the data dock did not raise its tools state")
 	}
@@ -621,7 +638,7 @@ func TestDataDetailFloatingToolsFollowHomeAnimationAndOrder(t *testing.T) {
 				}
 			}
 
-			tt.MoveTo(ui.Point{X: 264, Y: 264})
+			tt.MoveTo(dataDetailPinCenter(p, compactDetailContentSize, compactDetailContentSize))
 			if !p.toolsHover.Get() {
 				t.Fatal("hovering the bottom pin button did not open the dock")
 			}
@@ -656,6 +673,189 @@ func TestDataDetailFloatingToolsFollowHomeAnimationAndOrder(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDataDetailFloatingToolsScaleWithContentHeight(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		kind          string
+		width, height int
+		wantScale     float32
+	}{
+		{name: "reference-height", kind: "data", width: 300, height: 300, wantScale: 1},
+		{name: "above-reference", kind: "data", width: 300, height: 450, wantScale: 1},
+		{name: "default-detail", kind: "data", width: 200, height: 200, wantScale: 200.0 / 300.0},
+		{name: "short-detail", kind: "data", width: 200, height: 150, wantScale: 0.5},
+		{name: "short-and-wide", kind: "data", width: 300, height: 150, wantScale: 0.5},
+		{name: "small-detail", kind: "data", width: 100, height: 100, wantScale: 100.0 / 300.0},
+		{name: "note", kind: "note", width: 180, height: 180, wantScale: 180.0 / 300.0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, tt, _ := newCompactDetailTester(t, db.Msg{
+				ID: 13, Type: tc.kind, Title: "实时传感器", Date: "2026-12-25 13:40:00", Content: "23.5°C",
+			})
+			tt.Resize(float32(tc.width), float32(tc.height))
+			p.dataSize.Set(detailWindowSize{width: tc.width, height: tc.height})
+			tt.Advance(16 * time.Millisecond)
+			if got := p.detailToolsScale(); math.Abs(float64(got-tc.wantScale)) > 1e-6 {
+				t.Fatalf("tool scale = %v, want %v", got, tc.wantScale)
+			}
+
+			tt.MoveTo(ui.Point{X: float32(tc.width) / 2, Y: float32(tc.height) / 2})
+			tt.Advance(700 * time.Millisecond)
+			pin, ok := tt.Find("置顶")
+			if !ok {
+				t.Fatalf("bottom pin is missing after resize: %q", tt.Texts())
+			}
+			wantDiameter := 42 * tc.wantScale
+			wantGap := 15 * tc.wantScale
+			wantX := float32(tc.width) - wantGap - wantDiameter
+			wantY := float32(tc.height) - wantGap - wantDiameter
+			if math.Abs(float64(pin.W-wantDiameter)) > 0.05 || math.Abs(float64(pin.H-wantDiameter)) > 0.05 ||
+				math.Abs(float64(pin.X-wantX)) > 0.05 || math.Abs(float64(pin.Y-wantY)) > 0.05 {
+				t.Fatalf("pin rect = %+v, want %v×%v button inset %v from the bottom-right", pin, wantDiameter, wantDiameter, wantGap)
+			}
+			if brightPixelsIn(tt.Image(), pin) == 0 {
+				t.Fatal("scaled pin glyph was not painted")
+			}
+
+			tt.MoveTo(ui.Point{X: pin.X + pin.W/2, Y: pin.Y + pin.H/2})
+			if !p.toolsHover.Get() {
+				t.Fatal("scaled pin hit area did not open the dock")
+			}
+			tt.Advance(350 * time.Millisecond)
+			reset, ok := tt.Find("重置状态")
+			if !ok {
+				t.Fatalf("opened scaled dock is missing reset: %q", tt.Texts())
+			}
+			if math.Abs(float64(reset.W-wantDiameter)) > 0.05 || math.Abs(float64(reset.H-wantDiameter)) > 0.05 {
+				t.Fatalf("reset rect = %+v, want diameter %v", reset, wantDiameter)
+			}
+			wantSpacing := 50 * tc.wantScale
+			if got := pin.Y - reset.Y; math.Abs(float64(got-wantSpacing)) > 0.05 {
+				t.Fatalf("pin-to-reset spacing = %v, want %v", got, wantSpacing)
+			}
+			if tc.kind == "note" {
+				edit, ok := tt.Find("编辑便签")
+				if !ok {
+					t.Fatalf("opened scaled note dock is missing edit: %q", tt.Texts())
+				}
+				if got := reset.Y - edit.Y; math.Abs(float64(got-wantSpacing)) > 0.05 {
+					t.Fatalf("reset-to-edit spacing = %v, want %v", got, wantSpacing)
+				}
+			}
+		})
+	}
+}
+
+func TestDataDetailFloatingGlyphAndSpacingAreSmallerAtDefaultThanAtReference(t *testing.T) {
+	measure := func(t *testing.T, size int) (int, float32) {
+		t.Helper()
+		p, tt, _ := newCompactDetailTester(t, db.Msg{
+			ID: 14, Type: "data", Title: "实时传感器", Date: "2026-12-25 13:40:00", Content: "23.5°C",
+		})
+		tt.Resize(float32(size), float32(size))
+		p.dataSize.Set(detailWindowSize{width: size, height: size})
+		tt.Advance(16 * time.Millisecond)
+		tt.MoveTo(ui.Point{X: float32(size) / 2, Y: float32(size) / 2})
+		tt.Advance(700 * time.Millisecond)
+		pin, ok := tt.Find("置顶")
+		if !ok {
+			t.Fatalf("pin missing at %d: %q", size, tt.Texts())
+		}
+		glyph := brightPixelsIn(tt.Image(), pin)
+		tt.MoveTo(ui.Point{X: pin.X + pin.W/2, Y: pin.Y + pin.H/2})
+		tt.Advance(350 * time.Millisecond)
+		reset, ok := tt.Find("重置状态")
+		if !ok {
+			t.Fatalf("reset missing at %d: %q", size, tt.Texts())
+		}
+		return glyph, pin.Y - reset.Y
+	}
+	largeGlyph, largeSpacing := measure(t, 300)
+	smallGlyph, smallSpacing := measure(t, 200)
+	if largeGlyph == 0 || smallGlyph == 0 || smallGlyph >= largeGlyph {
+		t.Fatalf("pin glyph pixels at 200/300 = %d/%d, want a smaller visible glyph", smallGlyph, largeGlyph)
+	}
+	if math.Abs(float64(smallSpacing-largeSpacing*2/3)) > 0.05 {
+		t.Fatalf("button spacing at 200/300 = %v/%v, want two-thirds proportion", smallSpacing, largeSpacing)
+	}
+}
+
+func TestDataDetailResizeHintShowsLiveSizeAndFades(t *testing.T) {
+	p, tt, _ := newCompactDetailTester(t, db.Msg{
+		ID: 15, Type: "data", Title: "实时传感器", Date: "2026-12-25 13:40:00", Content: "23.5°C",
+	})
+	if tt.HasText("200 × 200") || p.sizeHint.Get() {
+		t.Fatal("size hint is visible before the user resizes the detail")
+	}
+
+	// A native resize publishes the content box immediately. The badge is a
+	// small pill centered on the page, above the existing body.
+	tt.Resize(240, 180)
+	p.recordDataWindowSize(240, 180, true)
+	tt.Advance(16 * time.Millisecond)
+	if !p.sizeHint.Get() {
+		t.Fatal("resize did not show the size hint")
+	}
+	if !tt.HasText("240 × 180") || tt.HasText("200 × 200") {
+		t.Fatalf("live size hint texts = %q, want 240 × 180", tt.Texts())
+	}
+	rect, ok := tt.Find("240 × 180")
+	if !ok {
+		t.Fatal("size hint text has no layout rect")
+	}
+	if centerX, centerY := rect.X+rect.W/2, rect.Y+rect.H/2; math.Abs(float64(centerX-120)) > 1 || math.Abs(float64(centerY-90)) > 1 {
+		t.Fatalf("size hint center = (%v,%v), want page center (120,90); rect=%+v", centerX, centerY, rect)
+	}
+	if rect.H > 18 {
+		t.Fatalf("size hint text height = %v, want compact 12-DIP type", rect.H)
+	}
+	tt.MoveTo(ui.Point{X: 120, Y: 90})
+	if !p.pageHover.Get() {
+		t.Fatal("the size hint overlay blocked page hover")
+	}
+
+	// The first badge stays up during its hold. A second change before
+	// dismissal replaces the value and restarts the hold.
+	tt.Advance(400 * time.Millisecond)
+	if !p.sizeHint.Get() || !tt.HasText("240 × 180") {
+		t.Fatal("size hint faded before its hold elapsed")
+	}
+	tt.Resize(180, 150)
+	p.recordDataWindowSize(180, 150, true)
+	tt.Advance(300 * time.Millisecond)
+	if !p.sizeHint.Get() || !tt.HasText("180 × 150") || tt.HasText("240 × 180") {
+		t.Fatalf("updated size hint texts = %q, want only 180 × 150 while the restarted hold is visible", tt.Texts())
+	}
+	tt.Advance(400 * time.Millisecond)
+	if p.sizeHint.Get() {
+		t.Fatal("size hint did not dismiss after its restarted hold")
+	}
+	tt.Advance(500 * time.Millisecond)
+	if p.sizeHint.Get() || tt.HasText("180 × 150") {
+		t.Fatal("size hint did not fade after the hold period")
+	}
+
+	// Identical dimensions are not a resize and do not flash the badge.
+	p.recordDataWindowSize(180, 150, true)
+	tt.Advance(32 * time.Millisecond)
+	if p.sizeHint.Get() || tt.HasText("180 × 150") {
+		t.Fatal("an unchanged size raised the hint again")
+	}
+
+	// A later change shows the badge again, and closing the page cancels a
+	// pending dismissal without touching the destroyed UI context.
+	p.recordDataWindowSize(160, 160, true)
+	tt.Advance(16 * time.Millisecond)
+	if !tt.HasText("160 × 160") {
+		t.Fatalf("later resize hint texts = %q, want 160 × 160", tt.Texts())
+	}
+	p.cleanup()
+	if p.resizeHintTimer != nil {
+		t.Fatal("cleanup left the size hint timer pending")
+	}
+	tt.Advance(800 * time.Millisecond)
 }
 
 func TestDataDetailResetRestoresDefaultsAndPersists(t *testing.T) {
