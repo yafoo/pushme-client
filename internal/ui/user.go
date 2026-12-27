@@ -78,9 +78,9 @@ func (p *userPage) loadMore() {
 
 func (p *userPage) view() {
 	ui.Box().Style(pageStyle).OnHover(func(in bool) {
-		p.pageHover.Set(in)
+		setFloatingHover(p.pageHover, in)
 		if !in {
-			p.toolsHover.Set(false)
+			setFloatingHover(p.toolsHover, false)
 		}
 	}).Children(func() {
 		ui.ScrollView().Style(fillStyle).Children(func() {

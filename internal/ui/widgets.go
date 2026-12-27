@@ -127,6 +127,7 @@ func floatingCircleDynamicSized(icon, tooltip func() string, travel, diameter, i
 			// the button has slid out to its own slot above it.
 			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 300 * time.Millisecond, Ease: ui.EaseOut}, Opacity: true}),
 			s.Enter(s.Opacity(0), s.Y(travel)), s.Exit(s.Opacity(0), s.Y(travel))).
+		OnPointer(keepFloatingHoverDuringPress).
 		OnClick(onClick).Children(func() {
 		ui.Image(func() ui.ImageSource { return nativeIcon(icon()) }).Style(s.Width(iconSize), s.Height(iconSize))
 	})
@@ -175,12 +176,71 @@ func floatingDockSized(right, bottom, diameter, openHeight float32, hover *ui.Si
 		s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)),
 	)
 	return ui.Box().Style(style).
-		OnHover(func(in bool) { hover.Set(in) }).Children(func() {
+		OnHover(func(in bool) { setFloatingHover(hover, in) }).Children(func() {
 		ui.Show(hover, func() {
 			ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Bottom(0), s.Width(diameter), s.Height(openHeight)).Key("hover-area")
 		})
 		children()
 	})
+}
+
+// A click on an inactive window activates that window before the button is
+// released. Activation can move the pointer's hover target and collapse the
+// dock while the primary button is still down. MyGo then drops the click
+// because its pressed button has been removed.
+//
+// Keep the floating visibility signals alive for the duration of a primary
+// press. Hover changes that arrive meanwhile are remembered and applied after
+// the click callback has had a chance to run on release. Without the deferred
+// application the release itself would remove the button before MyGo invokes
+// its click callback.
+var (
+	floatingHoverSignals = make(map[*ui.Signal[bool]]bool)
+	floatingPointerDown  bool
+)
+
+func setFloatingHover(hover *ui.Signal[bool], in bool) {
+	if hover == nil {
+		return
+	}
+	if floatingPointerDown {
+		floatingHoverSignals[hover] = in
+		if in {
+			hover.Set(true)
+		}
+		return
+	}
+	delete(floatingHoverSignals, hover)
+	hover.Set(in)
+}
+
+func keepFloatingHoverDuringPress(ev ui.PointerEvent) {
+	if ev.Button != 0 {
+		return
+	}
+	switch ev.Kind {
+	case ui.PointerPress:
+		floatingPointerDown = true
+	case ui.PointerRelease, ui.PointerCancel:
+		if !floatingPointerDown {
+			return
+		}
+		floatingPointerDown = false
+		if len(floatingHoverSignals) == 0 {
+			return
+		}
+		ui.Current().Post(flushFloatingHovers)
+	}
+}
+
+func flushFloatingHovers() {
+	if floatingPointerDown {
+		return
+	}
+	for hover, in := range floatingHoverSignals {
+		delete(floatingHoverSignals, hover)
+		hover.Set(in)
+	}
 }
 
 // floatingCircleAt places a button in a fixed slot measured from the bottom

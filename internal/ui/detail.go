@@ -552,9 +552,9 @@ func (p *messagePage) view() {
 		})
 	}
 	ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(bg)).OnHover(func(in bool) {
-		p.pageHover.Set(in)
+		setFloatingHover(p.pageHover, in)
 		if !in {
-			p.toolsHover.Set(false)
+			setFloatingHover(p.toolsHover, false)
 		}
 	}).Children(func() {
 		if needsWebView(m) {

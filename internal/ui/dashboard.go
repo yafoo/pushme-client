@@ -135,7 +135,7 @@ func dashboardColumnCount(width int) int {
 }
 
 func (p *dashboardPage) view() {
-	ui.Box().Style(pageStyle).OnHover(func(in bool) { p.pageHover.Set(in) }).Children(func() {
+	ui.Box().Style(pageStyle).OnHover(func(in bool) { setFloatingHover(p.pageHover, in) }).Children(func() {
 		ui.ScrollView().Style(fillStyle, s.Padding(8, 8, 80, 8)).Children(func() {
 			ui.Dynamic(func() {
 				width := defaultWindowWidth

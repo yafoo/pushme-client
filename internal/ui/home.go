@@ -73,9 +73,9 @@ func (h *homeWindow) loadList(reset bool) {
 func (h *homeWindow) view() {
 	h.ctx = ui.Current()
 	ui.Box().Style(pageStyle).OnHover(func(in bool) {
-		h.pageHover.Set(in)
+		setFloatingHover(h.pageHover, in)
 		if !in {
-			h.toolsHover.Set(false)
+			setFloatingHover(h.toolsHover, false)
 		}
 	}).Children(func() {
 		ui.ScrollView().Style(fillStyle).Children(func() {
