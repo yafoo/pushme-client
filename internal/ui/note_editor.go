@@ -19,6 +19,7 @@ type noteEditorPage struct {
 	content *ui.Signal[string]
 	notice  *ui.Signal[string]
 	confirm *ui.Signal[bool]
+	editor  *ui.TextAreaElement
 }
 
 func newNoteEditorPage(app *App, id uint) *noteEditorPage {
@@ -54,10 +55,17 @@ func (p *noteEditorPage) onEvent(core.Event)       {}
 
 func (p *noteEditorPage) view() {
 	ui.Column().Style(fillStyle, s.Padding(8), s.Gap(8), s.Background(pageColor)).Children(func() {
-		ui.TextInput(p.title).Placeholder("标题").Label("标题").Style(s.Width(s.Fill), s.Height(34), s.Padding(5, 8),
-			s.Background(cardColor), s.Radius(3), s.TextColor(noteInk))
-		ui.TextArea(p.content).Placeholder("内容（支持 Markdown 格式）").Label("内容").
-			Style(s.Grow(1), s.MinHeight(180), s.Padding(5, 8), s.Background(cardColor), s.Radius(3), s.TextColor(noteInk))
+		// Keep the toolbar flush against the title and content fields. Other
+		// sections of the page keep the regular 8-DIP gap.
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Gap(0)).Children(func() {
+			ui.TextInput(p.title).Placeholder("标题").Label("标题").Style(s.Width(s.Fill), s.Height(34), s.Padding(5, 8),
+				s.Background(cardColor), s.Radius(3), s.TextColor(noteInk))
+			p.noteToolbar()
+			editor := ui.TextArea(p.content)
+			editor.Placeholder("内容（支持 Markdown 格式）").Label("内容")
+			editor.Style(s.Grow(1), s.MinHeight(180), s.Padding(5, 8), s.Background(cardColor), s.Radius(3), s.TextColor(noteInk))
+			p.editor = editor
+		})
 		if p.notice.Get() != "" {
 			ui.Text(p.notice.Get()).Style(s.FontSize(12), s.TextColor(dangerColor))
 		}
