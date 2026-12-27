@@ -72,7 +72,8 @@ type OtherType struct {
 }
 
 type SystemType struct {
-	Enable bool `json:"enable"`
+	Enable bool   `json:"enable"`
+	Theme  string `json:"theme"`
 }
 
 // Store owns the settings file and the in-memory snapshot. HTTP, MQTT, the
@@ -97,6 +98,7 @@ func NewStore(path string) (*Store, error) {
 		if err := json.Unmarshal(data, &s.value); err != nil {
 			return nil, fmt.Errorf("解析配置文件出错: %w", err)
 		}
+		s.value.System.Theme = NormalizeTheme(s.value.System.Theme)
 	}
 	return s, nil
 }
@@ -114,6 +116,7 @@ func (s *Store) Path() string {
 }
 
 func (s *Store) Save(value SettingType) error {
+	value.System.Theme = NormalizeTheme(value.System.Theme)
 	if err := validate(value); err != nil {
 		return err
 	}
@@ -215,6 +218,9 @@ func GetSettingDefault() SettingType {
 			Speak:    "",
 		},
 		Other: OtherType{HtmlJs: false},
+		System: SystemType{
+			Theme: ThemeSystem,
+		},
 	}
 }
 

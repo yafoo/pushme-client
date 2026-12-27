@@ -32,7 +32,7 @@ func newHomeWindow(app *App) *homeWindow {
 		toolsHover: ui.NewSignal(false),
 		page:       1,
 	}
-	h.frame = newWindowFrame("PushMe")
+	h.frame = newWindowFrame("PushMe", h.app)
 	opts := windowDefaults("PushMe")
 	opts.Content = ui.View(h.frame.wrap(h.view))
 	h.win = newRoundedWindow(opts)
@@ -83,7 +83,7 @@ func (h *homeWindow) view() {
 				ui.Show(func() bool { return len(h.messages.Get()) == 0 }, func() {
 					ui.Box().Style(s.Width(s.Fill), s.Padding(0, 0, 8, 0)).Children(func() {
 						ui.Box().Style(cardStyle).Children(func() {
-							ui.Text("暂无消息").Style(s.FontSize(12), s.TextAlign(s.Center), s.TextColor(s.Hex("#666666")))
+							ui.Text("暂无消息").Style(s.FontSize(12), s.TextAlign(s.Center), s.TextColor(bodyInk))
 						})
 					})
 				}, func() {
@@ -145,12 +145,12 @@ func (h *homeWindow) messageRow(m db.Msg) {
 func (h *homeWindow) statusBar() {
 	st := h.app.status.Get()
 	ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0), s.Height(16),
-		s.Background(s.RGBA(255, 255, 255, 0.6))).Children(func() {
+		s.Background(statusBarBG)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Height(16), s.Direction(s.Horizontal), s.Align(s.Center), s.Justify(s.Center), s.Gap(16)).Children(func() {
 			h.statusItem("接口", st.API, primaryColor)
 			if st.HostEnabled {
 				if st.HostConnected {
-					h.statusItem("自建 已连接", true, s.Hex("#1890ff"))
+					h.statusItem("自建 已连接", true, onlineColor)
 				} else {
 					h.statusItem("自建 连接中", false, primaryColor)
 				}
@@ -163,12 +163,12 @@ func (h *homeWindow) statusBar() {
 
 func (h *homeWindow) statusItem(label string, on bool, color s.Color) {
 	ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(4)).Children(func() {
-		dot := s.Hex("#CCCCCC")
+		dot := offlineColor
 		if on {
 			dot = color
 		}
 		ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(dot))
-		ui.Text(label).Style(s.FontSize(10), s.LineHeight(1), s.TextColor(s.Hex("#666666")))
+		ui.Text(label).Style(s.FontSize(10), s.LineHeight(1), s.TextColor(bodyInk))
 	})
 }
 

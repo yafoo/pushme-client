@@ -69,3 +69,47 @@ func TestStoreRejectsInvalidPortAndIncompleteHost(t *testing.T) {
 		t.Fatal("rejected settings changed the live snapshot")
 	}
 }
+
+func TestStorePersistsAndNormalizesTheme(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "setting.json")
+	store, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Get().System.Theme; got != ThemeSystem {
+		t.Fatalf("default theme = %q, want %q", got, ThemeSystem)
+	}
+	cfg := store.Get()
+	cfg.System.Theme = ThemeDark
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Get().System.Theme; got != ThemeDark {
+		t.Fatalf("reloaded theme = %q, want %q", got, ThemeDark)
+	}
+
+	// Settings written before the appearance option existed follow the OS.
+	legacy := filepath.Join(t.TempDir(), "legacy.json")
+	if err := os.WriteFile(legacy, []byte(`{"api":{"port":"3010"},"system":{"enable":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old, err := NewStore(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := old.Get().System.Theme; got != ThemeSystem || !old.Get().System.Enable {
+		t.Fatalf("legacy system settings = %#v", old.Get().System)
+	}
+	cfg = old.Get()
+	cfg.System.Theme = "unknown"
+	if err := old.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := old.Get().System.Theme; got != ThemeSystem {
+		t.Fatalf("unknown theme normalized to %q, want %q", got, ThemeSystem)
+	}
+}

@@ -60,6 +60,7 @@ func pixelAt(t *testing.T, img *image.RGBA, x, y int) color.NRGBA {
 }
 
 func solid(c s.Color) color.NRGBA {
+	c = appLightTheme().Resolve(c)
 	return color.NRGBA{R: c.R, G: c.G, B: c.B, A: c.A}
 }
 

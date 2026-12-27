@@ -43,7 +43,7 @@ func newPluginsPage(app *App) *pluginsPage {
 		pageHover:  ui.NewSignal(false),
 		toolsHover: ui.NewSignal(false),
 	}
-	p.frame = newWindowFrame("消息插件")
+	p.frame = newWindowFrame("消息插件", p.app)
 	opts := windowDefaults("消息插件")
 	opts.Content = ui.View(p.frame.wrap(p.view))
 	p.win = newRoundedWindow(opts)
@@ -96,10 +96,10 @@ func (p *pluginsPage) view() {
 func (p *pluginsPage) pluginCard(pl db.Plugin, index, count int) {
 	ui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10),
 		s.Padding(1), s.Background(cardColor), s.Radius(3),
-		s.Shadow(s.BoxShadow{X: 1, Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.10)})).Children(func() {
+		s.Shadow(s.BoxShadow{X: 1, Y: 1, Blur: 2, Color: cardShadow})).Children(func() {
 		ui.Box().Style(s.Grow(1), s.MinWidth(0.01), s.Height(36), s.Padding(0, 0, 0, 8), s.Justify(s.Center)).
 			OnClick(func() { p.app.openPluginEditor(pl.ID) }).Children(func() {
-			ui.Text(pl.Title).Style(s.FontSize(14), s.LineHeight(1.4), s.TextColor(s.Hex("#333333")), s.MaxLines(1), s.NoWrap(true))
+			ui.Text(pl.Title).Style(s.FontSize(14), s.LineHeight(1.4), s.TextColor(titleInk), s.MaxLines(1), s.NoWrap(true))
 		})
 		ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.LineHeight(1)).Children(func() {
 			p.actionIcon("arrow_up", "上移插件", index == 0, func() {
@@ -150,7 +150,7 @@ func (p *pluginsPage) actionIcon(base, label string, disabled bool, onClick func
 func (p *pluginsPage) actionImage(icon, label string, onClick func()) {
 	ui.Box().Focusable().Role(ui.RoleButton).Label(label).Tooltip(label).
 		Style(s.Width(34), s.Height(34), s.Radius(17), s.Align(s.Center), s.Justify(s.Center),
-			s.Hover(s.Background(s.Hex("#f5f5f5"))),
+			s.Hover(s.Background(cardHover)),
 			ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 300 * time.Millisecond, Ease: ui.EaseOut}, Colors: true})).
 		OnClick(onClick).Children(func() {
 		ui.Image(func() ui.ImageSource { return nativeIcon(icon) }).Style(s.Width(20), s.Height(20))

@@ -49,7 +49,7 @@ var detailMarkdown = markdown.Options{
 var noteMarkdown = markdown.Options{
 	PreserveLineBreaks: true,
 	LoadImage:          loadMarkdownImage,
-	Theme:              &markdown.Theme{Text: noteInk, Strong: noteInk, Muted: s.Hex("#8D6E63"), Link: s.Hex("#6D4C41")},
+	Theme:              &markdown.Theme{Text: noteInk, Strong: noteInk, Muted: noteMutedInk, Link: noteLinkInk},
 }
 
 // compactMarkdownTheme tightens the typography of Markdown cards in the data
@@ -84,7 +84,7 @@ var dashboardNoteMarkdown = markdown.Options{
 	Theme: func() *markdown.Theme {
 		th := compactMarkdownTheme()
 		th.Text, th.Strong = noteInk, noteInk
-		th.Muted, th.Link = s.Hex("#8D6E63"), s.Hex("#6D4C41")
+		th.Muted, th.Link = noteMutedInk, noteLinkInk
 		return th
 	}(),
 }
@@ -165,7 +165,7 @@ func newMessagePage(app *App, id uint) *messagePage {
 		dataSize:   ui.NewSignal(detailWindowSize{width: compactDetailContentSize, height: compactDetailContentSize}),
 		sizeHint:   ui.NewSignal(false),
 	}
-	p.frame = newWindowFrame("消息内容")
+	p.frame = newWindowFrame("消息内容", p.app)
 	compact := isDataMessageType(m.Type)
 	if compact {
 		p.corners.radius = state.Radius
@@ -205,8 +205,8 @@ func newMessagePage(app *App, id uint) *messagePage {
 	}
 	if needsWebView(&m) {
 		v, err := p.win.NewWebView(mygo.WebViewOptions{
-			URL:             "/index.html?id=" + idString(id),
-			BackgroundColor: "#ffffff",
+			URL:             p.app.rendererURL(id),
+			BackgroundColor: richViewBackground,
 		})
 		if err != nil {
 			log.Printf("创建富内容 WebView 失败: %v", err)
@@ -252,9 +252,9 @@ func messageWindowOptionsFor(m db.Msg, homeWidth int) mygo.WindowOptions {
 		opts.SkipTaskbar = true
 	}
 	if m.Type == "note" {
-		opts.BackgroundColor = "#FFF8E1"
+		opts.BackgroundColor = "light-dark(#FFF8E1, #332b20)"
 	} else {
-		opts.BackgroundColor = "#ffffff"
+		opts.BackgroundColor = "light-dark(#ffffff, #24272d)"
 	}
 	return opts
 }
@@ -516,6 +516,10 @@ func (p *messagePage) cleanup() {
 	}
 }
 
+func (p *messagePage) updateRendererTheme(mode string) {
+	updateRendererTheme(p.web, mode)
+}
+
 func (p *messagePage) onEvent(ev core.Event) {
 	if ev.Kind != core.EventMessage {
 		return
@@ -540,13 +544,13 @@ func (p *messagePage) view() {
 	if m == nil {
 		return
 	}
-	bg := s.Hex("#FFFFFF")
-	titleColor := s.Hex("#333333")
-	contentInk := s.Hex("#555555")
-	dateColor := s.Hex("#888888")
+	bg := cardColor
+	titleColor := titleInk
+	contentInk := bodyInk
+	dateColor := mutedInk
 	md := &detailMarkdown
 	if m.Type == "note" {
-		bg, titleColor, contentInk, dateColor = noteColor, noteInk, noteInk, s.Hex("#8D6E63")
+		bg, titleColor, contentInk, dateColor = noteColor, noteInk, noteInk, noteMutedInk
 		md = noteMarkdownOptions(func(line int, checked bool) {
 			saveNoteTask(p.app.core, p.id, line, checked)
 		})
@@ -792,7 +796,7 @@ type nativeChartData struct {
 func nativeChartBlock(content string, square bool) {
 	var data nativeChartData
 	if err := json.Unmarshal([]byte(content), &data); err != nil || len(data.List) == 0 {
-		ui.Text(content).Selectable().Style(s.FontSize(14), s.TextColor(s.Hex("#333333")))
+		ui.Text(content).Selectable().Style(s.FontSize(14), s.TextColor(titleInk))
 		return
 	}
 	for len(data.Label) < len(data.List) {
@@ -958,6 +962,7 @@ func chartFontSize(width float32, normal, max float32) float32 {
 }
 
 func chartText(p *ui.Painter, x, y float32, text string, size float32, color s.Color, align, baseline string, halo bool) {
+	color = p.Theme().Resolve(color)
 	attrs := s.Of(s.FontSize(size), s.NoWrap(true), s.LineHeight(1))
 	layout := p.ShapeText(text, attrs, 0)
 	tx := x
@@ -975,8 +980,9 @@ func chartText(p *ui.Painter, x, y float32, text string, size float32, color s.C
 		ty -= layout.Height
 	}
 	if halo {
+		haloColor := p.Theme().Resolve(chartHalo)
 		for _, d := range [][2]float32{{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, 1}, {-1, 1}, {1, -1}} {
-			p.Text(layout, tx+d[0], ty+d[1], s.Hex("#FFFFFF"))
+			p.Text(layout, tx+d[0], ty+d[1], haloColor)
 		}
 	}
 	p.Text(layout, tx, ty, color)
@@ -997,7 +1003,7 @@ func chartYGrid(p *ui.Painter, r ui.Rect, yAxis []float64) {
 			yp -= 0.5
 		}
 		y := r.Y + float32(yp)/dpr
-		p.Line(r.X, y, r.X+r.W, y, 1/dpr, s.Hex("#eeeeee"))
+		p.Line(r.X, y, r.X+r.W, y, 1/dpr, p.Theme().Resolve(chartGridInk))
 	}
 }
 
@@ -1007,7 +1013,7 @@ func chartYLabels(p *ui.Painter, r ui.Rect, yAxis []float64) {
 		return
 	}
 	size := chartFontSize(r.W, 6, 10)
-	color := s.RGBA(102, 102, 102, 0.5)
+	color := chartMutedInk
 	for i, v := range yAxis {
 		y := r.Y + r.H - float32(total-i)*r.H/float32(total)
 		if i == 0 {
@@ -1029,7 +1035,7 @@ func chartXLabels(p *ui.Painter, r ui.Rect, labels []string) {
 	}
 	xWidth := r.W / float32(len(labels))
 	size := chartFontSize(r.W, 6, 12)
-	color := s.RGBA(51, 51, 51, 0.8)
+	color := chartAxisInk
 	for i, v := range labels {
 		x := r.X + float32(i)*xWidth + xWidth/2
 		chartText(p, x, r.Y+r.H-2, v, size, color, "center", "bottom", true)
@@ -1085,13 +1091,13 @@ func chartBars(p *ui.Painter, r ui.Rect, yAxis, datas []float64, palette []s.Col
 			if yText < r.Y+size {
 				yText = r.Y + size
 			}
-			chartText(p, xText, yText, fmt.Sprintf("%g", value), size, s.Hex("#333333"), "center", "bottom", true)
+			chartText(p, xText, yText, fmt.Sprintf("%g", value), size, titleInk, "center", "bottom", true)
 		} else {
 			yText := valueY + 1
 			if yText > r.Y+r.H-size {
 				yText = r.Y + r.H - size
 			}
-			chartText(p, xText, yText, fmt.Sprintf("%g", value), size, s.Hex("#333333"), "center", "top", true)
+			chartText(p, xText, yText, fmt.Sprintf("%g", value), size, titleInk, "center", "top", true)
 		}
 	}
 }
@@ -1114,13 +1120,14 @@ func chartLine(p *ui.Painter, r ui.Rect, yAxis, datas []float64) {
 			path.LineTo(x, y)
 		}
 	}
-	p.StrokePath(&path, 2, s.Hex("#46bc99"))
+	lineColor := p.Theme().Resolve(primaryColor)
+	p.StrokePath(&path, 2, lineColor)
 	for i, value := range datas {
 		x := r.X + float32(i)*xWidth + xWidth/2
 		y := r.Y + r.H - float32((value-minAxis)*float64(r.H)/span)
 		var dot ui.Path
 		dot.Circle(x, y, 3)
-		p.FillPath(&dot, s.Hex("#46bc99"))
+		p.FillPath(&dot, lineColor)
 		if value == 0 {
 			continue
 		}
@@ -1141,7 +1148,7 @@ func chartLine(p *ui.Painter, r ui.Rect, yAxis, datas []float64) {
 		} else if yText > r.Y+r.H-size/2 {
 			yText = r.Y + r.H - size/2
 		}
-		chartText(p, x, yText, fmt.Sprintf("%g", value), size, s.Hex("#333333"), "center", "middle", true)
+		chartText(p, x, yText, fmt.Sprintf("%g", value), size, titleInk, "center", "middle", true)
 	}
 }
 
@@ -1156,7 +1163,7 @@ func chartPie(p *ui.Painter, r ui.Rect, datas []float64, labels []string, palett
 		total += math.Abs(v)
 	}
 	for i, value := range datas {
-		color := s.Hex("#f9f9f9")
+		color := p.Theme().Resolve(chartEmpty)
 		angle := 360.0 / float64(len(datas))
 		if total > 0 {
 			color = palette[i]
@@ -1170,7 +1177,7 @@ func chartPie(p *ui.Painter, r ui.Rect, datas []float64, labels []string, palett
 		txtRad := txtAngle * math.Pi / 180
 		xText := cx + float32(math.Cos(txtRad))*radius/1.5
 		yText := cy + float32(math.Sin(txtRad))*radius/1.5
-		chartText(p, xText, yText, fmt.Sprintf("%g", value), size, s.Hex("#333333"), "center", "middle", true)
+		chartText(p, xText, yText, fmt.Sprintf("%g", value), size, titleInk, "center", "middle", true)
 
 		if i < len(labels) && labels[i] != "" {
 			space := float32(0.5)
@@ -1187,7 +1194,7 @@ func chartPie(p *ui.Painter, r ui.Rect, datas []float64, labels []string, palett
 			// to the rim. Transforming in the other order rotates the
 			// already-translated label around the chart's top-left corner.
 			p.Transform(ui.Rotation(float32(rotate)).Then(ui.Translation(xLabel, yLabel)), func() {
-				chartText(p, 0, 0, labels[i], labelSize, s.Hex("#333333"), "center", baseline, true)
+				chartText(p, 0, 0, labels[i], labelSize, titleInk, "center", baseline, true)
 			})
 		}
 		tempAngle += angle

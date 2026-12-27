@@ -38,7 +38,7 @@ func newPluginEditorPage(app *App, id int) *pluginEditorPage {
 			p.content.Set(pl.Content)
 		}
 	}
-	p.frame = newWindowFrame("插件编辑")
+	p.frame = newWindowFrame("插件编辑", p.app)
 	opts := windowDefaults("插件编辑")
 	opts.Content = ui.View(p.frame.wrap(p.view))
 	p.win = newRoundedWindow(opts)
@@ -58,7 +58,7 @@ func (p *pluginEditorPage) view() {
 		ui.TextArea(p.content).Placeholder("插件代码").Label("插件代码").
 			Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(6, 8), s.Background(cardColor), s.Radius(3), s.FontSize(12))
 		if msg := p.notice.Get(); msg != "" {
-			ui.Text(msg).Style(s.FontSize(11), s.TextColor(s.Hex("#B71C1C")))
+			ui.Text(msg).Style(s.FontSize(11), s.TextColor(dangerColor))
 		}
 		ui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Gap(8), s.Justify(s.Center)).Children(func() {
 			ui.Button("保存").Style(s.Grow(1), s.Height(32), s.Background(primaryColor), s.TextColor(s.Hex("#FFFFFF")), s.Radius(3)).OnClick(p.save)

@@ -36,6 +36,9 @@ type App struct {
 	home   *homeWindow
 	tray   *mygo.Tray
 	status *ui.Signal[core.Status]
+	// themeMode is the persisted appearance preference. Window frames watch it
+	// so a change repaints every open page, including detail windows.
+	themeMode stringSignal
 
 	notifications chan db.Msg
 	speech        chan string
@@ -48,10 +51,15 @@ type App struct {
 }
 
 func New(c *core.Core, store *setting.Store) *App {
+	theme := setting.ThemeSystem
+	if store != nil {
+		theme = setting.NormalizeTheme(store.Get().System.Theme)
+	}
 	a := &App{
 		core:          c,
 		store:         store,
 		status:        ui.NewSignal(core.Status{}),
+		themeMode:     ui.NewSignal(theme),
 		notifications: make(chan db.Msg, 64),
 		speech:        make(chan string, 1),
 		windows:       make(map[string]childPage),
@@ -107,6 +115,7 @@ func (a *App) Install() {
 
 func (a *App) ready() {
 	a.status.Set(a.core.Status())
+	a.syncThemeFromStore()
 	// Remove the old Wails Run value and Startup/*.lnk entries. MyGo owns the
 	// current per-user registration, so synchronize it with the saved setting
 	// in both directions: repair a missing entry and remove a stale one.
@@ -188,6 +197,9 @@ func (a *App) startLoops() {
 }
 
 func (a *App) handleEvent(ev core.Event) {
+	if ev.Kind == core.EventSettings {
+		a.syncThemeFromStore()
+	}
 	switch ev.Kind {
 	case core.EventMessage, core.EventPlugins:
 		if a.home != nil {
@@ -209,6 +221,33 @@ func (a *App) handleEvent(ev core.Event) {
 			a.home.ctx.Toast(ev.Text)
 		}
 	}
+}
+
+// themePreference is nil-safe for lightweight page tests that construct an
+// App without New. Such pages use the system appearance, like a fresh install.
+func (a *App) themePreference() string {
+	if a == nil || a.themeMode == nil {
+		return setting.ThemeSystem
+	}
+	return setting.NormalizeTheme(a.themeMode.Peek())
+}
+
+func (a *App) setThemeMode(mode string) {
+	if a == nil || a.themeMode == nil {
+		return
+	}
+	normalized := setting.NormalizeTheme(mode)
+	a.themeMode.Set(normalized)
+	a.updateOpenRendererThemes(normalized)
+}
+
+// syncThemeFromStore picks up settings saved by this UI as well as changes
+// published by other core paths. A nil store is valid in unit tests.
+func (a *App) syncThemeFromStore() {
+	if a == nil || a.store == nil {
+		return
+	}
+	a.setThemeMode(a.store.Get().System.Theme)
 }
 
 func (a *App) showMain() {
@@ -332,7 +371,7 @@ func windowDefaults(title string) mygo.WindowOptions {
 		MinWidth:        280,
 		MinHeight:       320,
 		AutoHideMenuBar: true,
-		BackgroundColor: "#f5f5f5",
+		BackgroundColor: "light-dark(#f5f5f5, #17191d)",
 	}
 }
 

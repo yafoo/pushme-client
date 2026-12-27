@@ -3,6 +3,8 @@ package ui
 import (
 	"time"
 
+	"PushMe/internal/setting"
+
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -44,10 +46,15 @@ type windowFrame struct {
 	title     string
 	win       windowController
 	maximized *ui.Signal[bool]
+	app       *App
 }
 
-func newWindowFrame(title string) *windowFrame {
-	return &windowFrame{title: title, maximized: ui.NewSignal(false)}
+func newWindowFrame(title string, apps ...*App) *windowFrame {
+	f := &windowFrame{title: title, maximized: ui.NewSignal(false)}
+	if len(apps) > 0 {
+		f.app = apps[0]
+	}
+	return f
 }
 
 // attach connects the frame to the window after that window has been
@@ -79,6 +86,15 @@ func (f *windowFrame) wrapOverlay(body func()) func() {
 
 func (f *windowFrame) wrapPage(body func(), staticCaption bool) func() {
 	return func() {
+		ctx := ui.Current()
+		applyWindowTheme(ctx, f.app.themePreference())
+		if f.app != nil && f.app.themeMode != nil {
+			// Watch the preference (not the resolved OS theme) so changing
+			// 亮色/暗色/跟随系统 repaints every existing page in place.
+			ui.Effect(func() {
+				applyWindowTheme(ctx, setting.NormalizeTheme(f.app.themeMode.Get()))
+			})
+		}
 		ui.Column().Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),

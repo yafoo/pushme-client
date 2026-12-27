@@ -39,7 +39,7 @@ func newNoteEditorPage(app *App, id uint) *noteEditorPage {
 	if id != 0 {
 		title = "编辑便签"
 	}
-	p.frame = newWindowFrame(title)
+	p.frame = newWindowFrame(title, p.app)
 	opts := windowDefaults(title)
 	opts.Content = ui.View(p.frame.wrap(p.view))
 	p.win = newRoundedWindow(opts)
@@ -59,7 +59,7 @@ func (p *noteEditorPage) view() {
 		ui.TextArea(p.content).Placeholder("内容（支持 Markdown 格式）").Label("内容").
 			Style(s.Grow(1), s.MinHeight(180), s.Padding(5, 8), s.Background(cardColor), s.Radius(3), s.TextColor(noteInk))
 		if p.notice.Get() != "" {
-			ui.Text(p.notice.Get()).Style(s.FontSize(12), s.TextColor(s.Hex("#B71C1C")))
+			ui.Text(p.notice.Get()).Style(s.FontSize(12), s.TextColor(dangerColor))
 		}
 		ui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Gap(8)).Children(func() {
 			ui.Button("保存").Style(s.Grow(1), s.Height(32), s.Background(primaryColor), s.TextColor(s.Hex("#FFFFFF")), s.Radius(3)).

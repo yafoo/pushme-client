@@ -36,6 +36,7 @@ type settingsPage struct {
 	sHostProtocol, sHostCert, sHostTLS             stringSignal
 	sRepostMethod, sSpeak, sAudio                  stringSignal
 	sRepostURL, sRepostLimit, sRepostOmit          stringSignal
+	sTheme                                         stringSignal
 	certInfo                                       stringSignal
 	updateDialog                                   boolSignal
 	updateTitle, updateMessage                     stringSignal
@@ -58,7 +59,7 @@ var settingsCategories = []struct {
 
 func newSettingsPage(app *App) *settingsPage {
 	p := newSettingsState(app)
-	p.frame = newWindowFrame("系统设置")
+	p.frame = newWindowFrame("系统设置", p.app)
 	opts := windowDefaults("系统设置")
 	opts.Content = ui.View(p.frame.wrap(p.view))
 	p.win = newRoundedWindow(opts)
@@ -82,6 +83,7 @@ func newSettingsState(app *App) *settingsPage {
 		sHostProtocol: ui.NewSignal("WebSocket"), sHostCert: ui.NewSignal(""), sHostTLS: ui.NewSignal("无证书"),
 		sRepostMethod: ui.NewSignal("POST/JSON"), sSpeak: ui.NewSignal(""), sAudio: ui.NewSignal("default"),
 		sRepostURL: ui.NewSignal(""), sRepostLimit: ui.NewSignal(""), sRepostOmit: ui.NewSignal(""),
+		sTheme:       ui.NewSignal(setting.ThemeSystem),
 		certInfo:     ui.NewSignal(""),
 		updateDialog: ui.NewSignal(false), updateTitle: ui.NewSignal("发现新版本"), updateMessage: ui.NewSignal(""),
 		messageCount: ui.NewSignal(0), clearDialog: ui.NewSignal(false), uninstallDialog: ui.NewSignal(false),
@@ -128,6 +130,7 @@ func (p *settingsPage) fillForm(cfg setting.SettingType) {
 	p.sRepostPushKey.Set(cfg.Repost.PushKey)
 	p.sHtmlJS.Set(cfg.Other.HtmlJs)
 	p.sSystemEnable.Set(cfg.System.Enable)
+	p.sTheme.Set(setting.NormalizeTheme(cfg.System.Theme))
 	if cfg.Host.Cert != "" {
 		if info, err := setting.CertificateDetails(cfg.Host.Cert); err == nil {
 			p.certInfo.Set(setting.CertificateSummary(info))
@@ -145,23 +148,23 @@ func (p *settingsPage) applyDefaults() {
 }
 
 func (p *settingsPage) label(text string) {
-	ui.Text(text).Style(s.FontSize(12), s.TextColor(s.Hex("#333333")))
+	ui.Text(text).Style(s.FontSize(12), s.TextColor(titleInk))
 }
 
 func (p *settingsPage) tips(text string) {
-	ui.Text(text).Style(s.FontSize(10), s.TextColor(s.Hex("#808080")), s.LineHeight(1.2))
+	ui.Text(text).Style(s.FontSize(10), s.TextColor(mutedInk), s.LineHeight(1.2))
 }
 
 func (p *settingsPage) view() {
 	ui.Box().Style(fillStyle, s.Background(pageColor)).Children(func() {
 		ui.Row().Style(fillStyle, s.Direction(s.Horizontal), s.Align(s.Stretch)).Children(func() {
-			ui.Column().Style(s.Width(90), s.Height(s.Fill), s.Background(pageColor), s.BorderWidth(0, 1, 0, 0), s.BorderColor(s.Hex("#d2d2d2"))).Children(func() {
+			ui.Column().Style(s.Width(90), s.Height(s.Fill), s.Background(pageColor), s.BorderWidth(0, 1, 0, 0), s.BorderColor(borderColor)).Children(func() {
 				ui.Dynamic(func() {
 					current := p.current.Get()
 					for _, cat := range settingsCategories {
 						cat := cat
 						selected := current == cat.Key
-						bg, ink := pageColor, s.Hex("#333333")
+						bg, ink := pageColor, titleInk
 						if selected {
 							bg, ink = primaryColor, s.Hex("#FFFFFF")
 						}
@@ -193,8 +196,8 @@ func (p *settingsPage) view() {
 		})
 		ui.Row().Style(s.Position(s.Absolute), s.Right(15), s.Bottom(15), s.Direction(s.Horizontal), s.Gap(8)).Children(func() {
 			ui.Button("保存").Style(s.Height(32), s.Padding(0, 14), s.Background(primaryColor), s.TextColor(s.Hex("#FFFFFF")), s.Radius(3)).OnClick(p.save)
-			ui.Button("默认值").Style(s.Height(32), s.Padding(0, 12), s.Background(cardColor), s.TextColor(s.Hex("#333333")),
-				s.BorderWidth(1), s.BorderColor(s.Hex("#d2d2d2")), s.Radius(3)).OnClick(p.applyDefaults)
+			ui.Button("默认值").Style(s.Height(32), s.Padding(0, 12), s.Background(cardColor), s.TextColor(titleInk),
+				s.BorderWidth(1), s.BorderColor(borderColor), s.Radius(3)).OnClick(p.applyDefaults)
 		})
 	})
 	ui.AlertDialog(p.updateDialog, p.updateTitle, p.updateMessage,
@@ -265,7 +268,7 @@ func (p *settingsPage) category(key string) {
 				ui.Button("验证证书").Style(smallButton).OnClick(p.validateCertificate)
 			})
 			if info := p.certInfo.Get(); info != "" {
-				ui.Text(info).Style(s.FontSize(10), s.TextColor(s.Hex("#555555"))).Selectable()
+				ui.Text(info).Style(s.FontSize(10), s.TextColor(dateInk)).Selectable()
 			}
 			p.tips("获取地址：https://服务器地址:端口/certs/cert.crt。填写证书后按证书校验服务器；留空则兼容旧版跳过校验。")
 		}
@@ -311,12 +314,25 @@ func (p *settingsPage) category(key string) {
 		ui.Divider()
 		p.label("消息总数：" + strconv.Itoa(p.messageCount.Get()) + " 条")
 		ui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Button("清空通知消息").Style(s.Height(30), s.Padding(0, 12), s.Background(s.Hex("#d9534f")), s.TextColor(s.Hex("#FFFFFF")), s.Radius(3)).OnClick(func() {
+			ui.Button("清空通知消息").Style(s.Height(30), s.Padding(0, 12), s.Background(dangerColor), s.TextColor(dangerText), s.Radius(3)).OnClick(func() {
 				p.clearDialog.Set(true)
 			})
 		})
 		p.tips("仅清除文本通知，保留数据小屏和便签等数据消息")
 	case "system":
+		p.label("外观主题")
+		ui.SelectNamed(p.sTheme, []string{setting.ThemeSystem, setting.ThemeLight, setting.ThemeDark}, func(v string) string {
+			switch setting.NormalizeTheme(v) {
+			case setting.ThemeLight:
+				return "亮色"
+			case setting.ThemeDark:
+				return "暗色"
+			default:
+				return "跟随系统"
+			}
+		}).Label("外观主题").Style(fieldStyle)
+		p.tips("跟随系统会随桌面深浅色自动切换，保存后生效")
+		ui.Divider()
 		p.label("开机启动")
 		ui.Checkbox(p.sSystemEnable, "开机自动启动 PushMe")
 		p.tips("由 MyGo 管理当前用户的启动项，可在 Windows 任务管理器的“启动应用”中查看")
@@ -331,7 +347,7 @@ func (p *settingsPage) category(key string) {
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8)).Children(func() {
 			p.label("卸载应用：")
-			ui.Button("卸载").Style(s.Height(28), s.Padding(0, 12), s.Background(s.Hex("#d9534f")), s.TextColor(s.Hex("#FFFFFF")), s.Radius(3)).OnClick(func() {
+			ui.Button("卸载").Style(s.Height(28), s.Padding(0, 12), s.Background(dangerColor), s.TextColor(dangerText), s.Radius(3)).OnClick(func() {
 				p.uninstallDialog.Set(true)
 			})
 		})
@@ -458,10 +474,12 @@ func (p *settingsPage) save() {
 	}
 	cfg.Other.HtmlJs = p.sHtmlJS.Peek()
 	cfg.System.Enable = p.sSystemEnable.Peek()
+	cfg.System.Theme = setting.NormalizeTheme(p.sTheme.Peek())
 	if err := p.app.core.SaveSettings(cfg); err != nil {
 		p.notice.Set("保存失败: " + err.Error())
 		return
 	}
+	p.app.setThemeMode(cfg.System.Theme)
 	if old.System.Enable != cfg.System.Enable {
 		if err := mygo.App.SetOpenAtLogin(cfg.System.Enable); err != nil {
 			log.Printf("更新开机启动失败: %v", err)

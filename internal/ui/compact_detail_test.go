@@ -117,8 +117,8 @@ func TestDataDetailWindowOptionsAndNonDataDefaults(t *testing.T) {
 			t.Errorf("%s detail should keep its taskbar button", kind)
 		}
 	}
-	if got := messageWindowOptions(db.Msg{Type: "note"}).BackgroundColor; got != "#FFF8E1" {
-		t.Errorf("note background = %q, want warm note color", got)
+	if got := messageWindowOptions(db.Msg{Type: "note"}).BackgroundColor; got != "light-dark(#FFF8E1, #332b20)" {
+		t.Errorf("note background = %q, want light warm note color and dark warm note color", got)
 	}
 	for _, tc := range []struct {
 		homeWidth int
@@ -921,7 +921,7 @@ func TestNoteEditorKeepsWhiteCardsOnTheRegularWindowBackground(t *testing.T) {
 	if got := pixelAt(t, img, 4, 4); got != solid(pageColor) {
 		t.Fatalf("note editor page background = %v, want the regular window background %v", got, solid(pageColor))
 	}
-	if got := windowDefaults("新建便签").BackgroundColor; got != "#f5f5f5" {
+	if got := windowDefaults("新建便签").BackgroundColor; got != "light-dark(#f5f5f5, #17191d)" {
 		t.Fatalf("note editor window background = %q, want regular window background", got)
 	}
 	title, ok := tt.Find("标题")

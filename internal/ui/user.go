@@ -39,7 +39,7 @@ func newUserPage(app *App, user, face string) *userPage {
 		toolsHover: ui.NewSignal(false),
 		page:       1,
 	}
-	p.frame = newWindowFrame(user)
+	p.frame = newWindowFrame(user, p.app)
 	opts := windowDefaults(user)
 	opts.Content = ui.View(p.frame.wrap(p.view))
 	p.win = newRoundedWindow(opts)
@@ -90,7 +90,7 @@ func (p *userPage) view() {
 				ui.Show(func() bool { return len(p.messages.Get()) == 0 }, func() {
 					ui.Box().Style(s.Width(s.Fill), s.Padding(0, 0, 8, 0)).Children(func() {
 						ui.Box().Style(cardStyle).Children(func() {
-							ui.Text("暂无消息").Style(s.FontSize(12), s.TextAlign(s.Center), s.TextColor(s.Hex("#666666")))
+							ui.Text("暂无消息").Style(s.FontSize(12), s.TextAlign(s.Center), s.TextColor(bodyInk))
 						})
 					})
 				}, func() {

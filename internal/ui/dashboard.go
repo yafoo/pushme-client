@@ -33,7 +33,7 @@ func newDashboardPage(app *App) *dashboardPage {
 		pageHover: ui.NewSignal(false),
 		width:     ui.NewSignal(defaultWindowWidth),
 	}
-	p.frame = newWindowFrame("数据小屏")
+	p.frame = newWindowFrame("数据小屏", p.app)
 	opts := windowDefaults("数据小屏")
 	opts.Content = ui.View(p.frame.wrap(p.view))
 	p.win = newRoundedWindow(opts)
@@ -54,6 +54,12 @@ func (p *dashboardPage) destroyWeb() {
 	for id, v := range p.web {
 		v.Destroy()
 		delete(p.web, id)
+	}
+}
+
+func (p *dashboardPage) updateRendererTheme(mode string) {
+	for _, v := range p.web {
+		updateRendererTheme(v, mode)
 	}
 }
 
@@ -92,8 +98,8 @@ func (p *dashboardPage) refresh() {
 			continue
 		}
 		v, err := p.win.NewWebView(mygo.WebViewOptions{
-			URL:             "/index.html?id=" + idString(m.ID),
-			BackgroundColor: "#ffffff",
+			URL:             p.app.rendererURL(m.ID),
+			BackgroundColor: richViewBackground,
 		})
 		if err != nil {
 			log.Printf("数据小屏创建 WebView 失败 (#%d): %v", m.ID, err)
@@ -170,10 +176,10 @@ func (p *dashboardPage) card(m db.Msg) {
 	if m.Type == "note" {
 		style = s.Of(noteCardStyle, s.Padding(3), s.Gap(3))
 	}
-	titleColor := s.Hex("#333333")
-	dateColor := s.Hex("#999999")
+	titleColor := titleInk
+	dateColor := subtleInk
 	if m.Type == "note" {
-		titleColor, dateColor = noteInk, s.Hex("#8D6E63")
+		titleColor, dateColor = noteInk, noteMutedInk
 	}
 	ui.Column().Style(style).OnClick(func() { p.app.openMessage(m.ID) }).Children(func() {
 		ui.Text(m.Title).Style(s.FontSize(12), s.Padding(3, 0, 0, 0), s.TextAlign(s.Center), s.TextColor(titleColor), s.MaxLines(1), s.NoWrap(true))
