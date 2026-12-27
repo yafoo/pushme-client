@@ -31,9 +31,9 @@ func newCompactDetailTester(t *testing.T, m db.Msg) (*messagePage, *ui.Tester, *
 		pinned:     ui.NewSignal(false),
 		corners:    newWindowCornerResize(),
 	}
-	// Compact details request a square content size. The native frame adds
-	// transparent resize padding outside this page, never a short bottom strip
-	// that turns the page into a rectangle.
+	// Compact details request a square outer size. The native frame hook makes
+	// the page fill it, never leaving a short bottom strip that turns the page
+	// into a rectangle.
 	p.corners.fit(compactDetailContentSize, compactDetailContentSize)
 	tt := ui.NewTester(p.content(), compactDetailContentSize, compactDetailContentSize)
 	tt.Frame()
@@ -72,8 +72,8 @@ func TestDataDetailWindowOptionsAndNonDataDefaults(t *testing.T) {
 	}
 	for _, kind := range []string{"data", "markdata", "chart", "echarts", "svg", "note"} {
 		opts := messageWindowOptions(db.Msg{Type: kind})
-		if !opts.UseContentSize || opts.Width != compactDetailContentSize || opts.Height != compactDetailContentSize {
-			t.Errorf("%s detail = %v×%v content=%v, want %v×%v square content",
+		if opts.UseContentSize || opts.Width != compactDetailContentSize || opts.Height != compactDetailContentSize {
+			t.Errorf("%s detail = %v×%v content=%v, want %v×%v square outer and page size",
 				kind, opts.Width, opts.Height, opts.UseContentSize, compactDetailContentSize, compactDetailContentSize)
 		}
 		if !opts.Frameless {
@@ -97,7 +97,7 @@ func TestDataDetailWindowOptionsAndNonDataDefaults(t *testing.T) {
 			t.Errorf("%s detail window = %v×%v, want %v×%v",
 				kind, opts.Width, opts.Height, defaultWindowWidth, defaultWindowHeight)
 		}
-		if !opts.Frameless || !opts.UseContentSize || opts.CornerRadius != 0 || !opts.DisableShadow {
+		if !opts.Frameless || opts.UseContentSize || opts.CornerRadius != 0 || !opts.DisableShadow {
 			t.Errorf("%s detail does not share the common window chrome: %+v", kind, opts)
 		}
 		if opts.SkipTaskbar {
@@ -118,7 +118,7 @@ func TestDataDetailWindowOptionsAndNonDataDefaults(t *testing.T) {
 		{homeWidth: 480, want: compactDetailContentSize},
 	} {
 		opts := messageWindowOptionsFor(db.Msg{Type: "data"}, tc.homeWidth)
-		if opts.Width != tc.want || opts.Height != tc.want || !opts.UseContentSize {
+		if opts.Width != tc.want || opts.Height != tc.want || opts.UseContentSize {
 			t.Errorf("data detail with main width %d = %v×%v, want %d×%d",
 				tc.homeWidth, opts.Width, opts.Height, tc.want, tc.want)
 		}
@@ -128,9 +128,9 @@ func TestDataDetailWindowOptionsAndNonDataDefaults(t *testing.T) {
 	}
 }
 
-// Charts are square canvases with breathing room inside the rounded page. A
-// compact chart is not an article: it has no header, footer, or ScrollView.
-func TestCompactChartFitsSquareContentWithoutScrolling(t *testing.T) {
+// Charts have breathing room inside the rounded page. A compact chart is not
+// an article: it has no header, footer, or ScrollView.
+func TestCompactChartFitsContentWithoutScrolling(t *testing.T) {
 	cases := []nativeChartData{
 		{Type: "bar", List: []float64{45, 94, 19, 45, 43}, Label: []string{"一月", "二月", "三月", "四月", "五月"}},
 		{Type: "line", List: []float64{10, 45, 19, 94, 45, 43}, Label: []string{"一月", "二月", "三月", "四月", "五月", "六月"}},
@@ -174,16 +174,16 @@ func TestCompactChartFitsSquareContentWithoutScrolling(t *testing.T) {
 						}
 					}
 				}
-				t.Fatalf("scrolling a chart that fits the page changed %d pixels in (%d,%d)–(%d,%d); the square is overflowing", changed, minX, minY, maxX, maxY)
+				t.Fatalf("scrolling a chart that fits the page changed %d pixels in (%d,%d)–(%d,%d); the chart is overflowing", changed, minX, minY, maxX, maxY)
 			}
 		})
 	}
 }
 
-// Free side-edge resizing can make the detail wide or tall. The chart must
-// stay a centered square inside the new page instead of following its width,
-// growing past the short side, or being clipped by the rounded window region.
-func TestCompactChartFitsAndCentersAfterFreeResize(t *testing.T) {
+// Free side-edge resizing can make the detail wide or tall. A bar or line
+// chart must follow the padded page rectangle instead of staying square or
+// being clipped by the rounded window region.
+func TestCompactBarChartFollowsFreeResize(t *testing.T) {
 	data := nativeChartData{
 		Type: "bar", List: []float64{45, 94, 19, 45, 43},
 		Label: []string{"一月", "二月", "三月", "四月", "五月"},
@@ -194,16 +194,16 @@ func TestCompactChartFitsAndCentersAfterFreeResize(t *testing.T) {
 	}
 	palette := chartSeriesColors(data)
 	for _, tc := range []struct {
-		name           string
-		width, height  int
-		layout, canvas ui.Rect
+		name          string
+		width, height int
+		layout        ui.Rect
 	}{
-		{"default-square", 300, 300, ui.Rect{X: 8, Y: 8, W: 284, H: 284}, ui.Rect{X: 8, Y: 8, W: 284, H: 284}},
-		{"wider-than-tall", 396, 300, ui.Rect{X: 8, Y: 8, W: 380, H: 284}, ui.Rect{X: 56, Y: 8, W: 284, H: 284}},
-		{"very-wide", 500, 300, ui.Rect{X: 8, Y: 8, W: 484, H: 284}, ui.Rect{X: 108, Y: 8, W: 284, H: 284}},
-		{"taller-than-wide", 300, 396, ui.Rect{X: 8, Y: 56, W: 284, H: 284}, ui.Rect{X: 8, Y: 56, W: 284, H: 284}},
-		{"large-square", 396, 500, ui.Rect{X: 8, Y: 60, W: 380, H: 380}, ui.Rect{X: 8, Y: 60, W: 380, H: 380}},
-		{"minimum", 32, 32, ui.Rect{X: 8, Y: 8, W: 16, H: 16}, ui.Rect{X: 8, Y: 8, W: 16, H: 16}},
+		{"default-square", 300, 300, ui.Rect{X: 8, Y: 8, W: 284, H: 284}},
+		{"wider-than-tall", 396, 300, ui.Rect{X: 8, Y: 8, W: 380, H: 284}},
+		{"very-wide", 500, 300, ui.Rect{X: 8, Y: 8, W: 484, H: 284}},
+		{"taller-than-wide", 300, 396, ui.Rect{X: 8, Y: 8, W: 284, H: 380}},
+		{"large-square", 396, 500, ui.Rect{X: 8, Y: 8, W: 380, H: 484}},
+		{"minimum", 32, 32, ui.Rect{X: 8, Y: 8, W: 16, H: 16}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _, _ := newCompactDetailTester(t, db.Msg{
@@ -216,13 +216,9 @@ func TestCompactChartFitsAndCentersAfterFreeResize(t *testing.T) {
 				t.Fatalf("chart was not rendered: %q", tt.Texts())
 			}
 			assertChartRect(t, "layout", chart, tc.layout)
-			assertChartRect(t, "drawing canvas", fitChartCanvas(chart), tc.canvas)
-			if tc.canvas.W != tc.canvas.H {
-				t.Fatalf("drawing canvas is not square: %+v", tc.canvas)
-			}
 
 			// Check the painted series, not just the layout request. All of
-			// the first series must be visible inside its square, with none
+			// the first series must be visible inside its canvas, with none
 			// leaking past the canvas into the rounded margin. At the minimum
 			// window size a bar is only a couple of pixels wide, so its edges
 			// blend toward white; accept that antialiasing instead of requiring
@@ -249,11 +245,72 @@ func TestCompactChartFitsAndCentersAfterFreeResize(t *testing.T) {
 			if painted == 0 {
 				t.Fatal("no pixels from the first chart series were painted")
 			}
-			left, top := int(tc.canvas.X), int(tc.canvas.Y)
-			right, bottom := int(tc.canvas.X+tc.canvas.W)-1, int(tc.canvas.Y+tc.canvas.H)-1
+			left, top := int(tc.layout.X), int(tc.layout.Y)
+			right, bottom := int(tc.layout.X+tc.layout.W)-1, int(tc.layout.Y+tc.layout.H)-1
 			if minX < left || minY < top || maxX > right || maxY > bottom {
 				t.Fatalf("first series paints (%d,%d)–(%d,%d), outside its canvas (%d,%d)–(%d,%d)",
 					minX, minY, maxX, maxY, left, top, right, bottom)
+			}
+		})
+	}
+}
+
+// A pie chart keeps its circular proportions in a resized detail. Its drawing
+// canvas is the largest centered square on the shorter side of the page; the
+// extra space of a wide or tall window stays empty.
+func TestCompactPieUsesCenteredSquareInResizedContent(t *testing.T) {
+	data := nativeChartData{
+		Type: "pie", List: []float64{94, 45, 19, 55, 67, 148, 31, 17},
+		Label: []string{"产品", "研发", "市场", "销售", "客服", "渠道", "海外", "其他"},
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name           string
+		width, height  int
+		layout, canvas ui.Rect
+	}{
+		{"square", 300, 300, ui.Rect{X: 8, Y: 8, W: 284, H: 284}, ui.Rect{X: 8, Y: 8, W: 284, H: 284}},
+		{"wide", 500, 300, ui.Rect{X: 8, Y: 8, W: 484, H: 284}, ui.Rect{X: 108, Y: 8, W: 284, H: 284}},
+		{"tall", 300, 500, ui.Rect{X: 8, Y: 8, W: 284, H: 484}, ui.Rect{X: 8, Y: 108, W: 284, H: 284}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _, _ := newCompactDetailTester(t, db.Msg{
+				ID: 11, Type: "chart", Title: "实时图表", Date: "2026-12-25 19:40:00", Content: string(raw),
+			})
+			tt := ui.NewTester(p.content(), float32(tc.width), float32(tc.height))
+			tt.Frame()
+			chart, ok := tt.Find("消息图表")
+			if !ok {
+				t.Fatalf("pie chart was not rendered: %q", tt.Texts())
+			}
+			assertChartRect(t, "layout", chart, tc.layout)
+			assertChartRect(t, "pie canvas", fitChartCanvas(chart), tc.canvas)
+
+			img := tt.Image()
+			uiShot(t, tt, "pie-"+tc.name)
+			palette := chartSeriesColors(data)
+			painted := 0
+			for y := 0; y < tc.height; y++ {
+				for x := 0; x < tc.width; x++ {
+					pixel := img.RGBAAt(x, y)
+					for _, c := range palette {
+						if pixel.R == c.R && pixel.G == c.G && pixel.B == c.B {
+							painted++
+							inside := float32(x) >= tc.canvas.X && float32(x) < tc.canvas.X+tc.canvas.W &&
+								float32(y) >= tc.canvas.Y && float32(y) < tc.canvas.Y+tc.canvas.H
+							if !inside {
+								t.Fatalf("pie series color %v painted outside its square at (%d,%d), canvas %+v", c, x, y, tc.canvas)
+							}
+							break
+						}
+					}
+				}
+			}
+			if painted == 0 {
+				t.Fatal("no pie slice pixels were painted")
 			}
 		})
 	}

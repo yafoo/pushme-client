@@ -170,6 +170,27 @@ func TestDashboardRendersNativeDataAndNoteCards(t *testing.T) {
 	uiShot(t, tt, "dashboard")
 }
 
+// The dashboard's narrow cards keep chart canvases square. A bar chart that
+// fills its parent in a message detail must not grow taller than the card here.
+func TestDashboardChartCardsStaySquare(t *testing.T) {
+	for _, width := range []float32{141.5, 316} {
+		page := &dashboardPage{app: &App{}}
+		message := db.Msg{
+			ID: 4, Title: "hello chart", Type: "chart", Date: "2026-12-26 12:00:00",
+			Content: `{"type":"bar","list":[45,94,19],"label":["一月","二月","三月"]}`,
+		}
+		tt := ui.NewTester(func() { page.card(message) }, width, 400)
+		tt.Frame()
+		chart, ok := tt.Find("消息图表")
+		if !ok {
+			t.Fatalf("width %.1f: dashboard chart was not rendered: %q", width, tt.Texts())
+		}
+		if chart.W <= 0 || chart.W != chart.H {
+			t.Fatalf("width %.1f: dashboard chart bounds = %+v, want a square canvas", width, chart)
+		}
+	}
+}
+
 func TestDashboardUsesMoreColumnsWhenWider(t *testing.T) {
 	for width, want := range map[int]int{100: 1, 225: 2, 316: 2, 450: 3, 620: 4} {
 		if got := dashboardColumnCount(width); got != want {
@@ -506,10 +527,10 @@ func TestSettingsShowsProtocolAndCertificateControls(t *testing.T) {
 	uiShot(t, tt, "settings")
 }
 
-func TestAllWindowDefaultsUseRequestedFramelessSize(t *testing.T) {
+func TestAllWindowDefaultsUseRequestedVisibleFramelessSize(t *testing.T) {
 	if got := windowDefaults("任意窗口"); got.Width != defaultWindowWidth || got.Height != defaultWindowHeight ||
-		!got.UseContentSize || !got.Frameless || got.CornerRadius != 0 || !got.DisableShadow {
-		t.Fatalf("window defaults = %dx%d content=%v frameless=%v DWM radius=%d disableShadow=%v, want %dx%d content frameless with our own rounded region and no DWM shadow",
+		got.UseContentSize || !got.Frameless || got.CornerRadius != 0 || !got.DisableShadow {
+		t.Fatalf("window defaults = %dx%d content=%v frameless=%v DWM radius=%d disableShadow=%v, want %dx%d visible outer bounds, frameless with our own rounded region and no DWM shadow",
 			got.Width, got.Height, got.UseContentSize, got.Frameless, got.CornerRadius, got.DisableShadow,
 			defaultWindowWidth, defaultWindowHeight)
 	}
@@ -532,8 +553,8 @@ func TestNativeChartPortRendersAllLegacyKinds(t *testing.T) {
 			t.Fatal(err)
 		}
 		view := func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(8), s.Background(s.Hex("#ffffff"))).Children(func() {
-				nativeChartBlock(string(raw))
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8), s.Background(s.Hex("#ffffff"))).Children(func() {
+				nativeChartBlock(string(raw), false)
 			})
 		}
 		tt := ui.NewTester(view, 316, 320)
@@ -575,8 +596,8 @@ func TestNativeChartColorsStayStableAcrossRepaints(t *testing.T) {
 			t.Fatal(err)
 		}
 		view := func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(8), s.Background(s.Hex("#ffffff"))).Children(func() {
-				nativeChartBlock(string(raw))
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(8), s.Background(s.Hex("#ffffff"))).Children(func() {
+				nativeChartBlock(string(raw), false)
 			})
 		}
 		tt := ui.NewTester(view, 316, 320)
@@ -632,7 +653,7 @@ func TestNativeBarChartEndsAtZeroGridLine(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			view := func() {
 				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#ffffff"))).Children(func() {
-					nativeChartBlock(string(raw))
+					nativeChartBlock(string(raw), false)
 				})
 			}
 			tt := ui.NewTester(view, tc.width, tc.width)

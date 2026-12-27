@@ -22,6 +22,7 @@ const (
 	cornerWMCaptureChanged  = 0x0215
 	cornerWMCancelMode      = 0x001F
 	cornerWMNCDestroy       = 0x0082
+	cornerWMNCCalcSize      = 0x0083
 	cornerWMSizing          = 0x0214
 
 	cornerHTLeft        = 10
@@ -52,6 +53,12 @@ const (
 	cornerGWLExStyle  = ^uintptr(19) // GWL_EXSTYLE = -20
 	cornerWSExLayered = 0x00080000
 
+	cornerSWPNoSize       = 0x0001
+	cornerSWPNoMove       = 0x0002
+	cornerSWPNoZOrder     = 0x0004
+	cornerSWPNoActivate   = 0x0010
+	cornerSWPFrameChanged = 0x0020
+
 	// A corner has the same diagonal extent as the resize affordance MyGo
 	// gives frameless windows. The visible border is deliberately a little
 	// narrower, leaving the floating page controls clear of the edge zone.
@@ -71,6 +78,7 @@ var (
 	procCornerReleaseCapture   = cornerDragUser32.NewProc("ReleaseCapture")
 	procCornerIsZoomed         = cornerDragUser32.NewProc("IsZoomed")
 	procCornerIsWindow         = cornerDragUser32.NewProc("IsWindow")
+	procCornerSetWindowPos     = cornerDragUser32.NewProc("SetWindowPos")
 	procCornerScreenToClient   = cornerDragUser32.NewProc("ScreenToClient")
 	procCornerGetClientRect    = cornerDragUser32.NewProc("GetClientRect")
 	cornerDragWndProcCallback  = windows.NewCallback(cornerDragWindowProc)
@@ -126,10 +134,11 @@ func InstallWindowCornerRadiusDrag(hwnd uintptr, getRadius func() int, setRadius
 }
 
 // InstallWindowRoundedFrame exposes the visible rounded client outline to
-// Windows' native sizing hit test. A client-only window region otherwise hides
-// the invisible resize padding outside it. Unlike the data-detail gesture
-// above, every edge and all four corners retain normal native resizing; only
-// hit-testing is supplied here. getRadius runs on the UI thread.
+// Windows' native sizing hit test and removes MyGo's transparent resize
+// padding from the non-maximized window. The outer rectangle, visible region
+// and native drag outline then have the same bounds. Unlike the data-detail
+// gesture above, every edge and all four corners retain normal native
+// resizing. getRadius runs on the UI thread.
 func InstallWindowRoundedFrame(hwnd uintptr, getRadius func() int) (func(), error) {
 	if hwnd == 0 {
 		return nil, errors.New("启用原生窗口缩放：窗口句柄为空")
@@ -165,6 +174,22 @@ func (s *cornerDragSession) install(hwnd uintptr) (func(), error) {
 			break
 		}
 		child = next
+	}
+	// The window was created before this procedure was installed, so ask
+	// Windows to calculate its client rectangle again now that the hook can
+	// remove the transparent padding.
+	_, _, _ = procCornerSetWindowPos.Call(
+		hwnd, 0, 0, 0, 0, 0,
+		cornerSWPNoSize|cornerSWPNoMove|cornerSWPNoZOrder|cornerSWPNoActivate|cornerSWPFrameChanged,
+	)
+	// The callers set the rounded outline before installing this hook, while
+	// the old native frame still made the client rectangle smaller than the
+	// window. Rebuild it now that the client fills the outer rectangle;
+	// otherwise the stale region keeps clipping the new left, right and
+	// bottom pixels even though Windows reports a full-sized client.
+	if err := SetWindowCornerRadius(hwnd, s.getRadius()); err != nil {
+		s.stop()
+		return nil, fmt.Errorf("启用原生窗口缩放：更新窗口圆角失败：%w", err)
 	}
 	var once sync.Once
 	return func() { once.Do(s.stop) }, nil
@@ -237,6 +262,24 @@ func (s *cornerDragSession) handle(hook *cornerDragHook, message, wParam, lParam
 			}
 		}
 		switch message {
+		case cornerWMNCCalcSize:
+			// MyGo keeps the non-client frame of resizable windows so Windows
+			// can run native moving and sizing. It makes that frame transparent
+			// around our own rounded client region, which leaves an invisible
+			// padding that also becomes the outline Windows drags as a black
+			// rectangle. With our own edge hit testing, that padding is not
+			// needed: make the client fill the outer rectangle so the drag
+			// outline and the visible window have the same bounds. Maximized
+			// windows keep MyGo's work-area calculation.
+			if wParam != 0 {
+				if maximized, _, _ := procCornerIsZoomed.Call(s.top); maximized == 0 {
+					return 0, true
+				}
+			}
+		case cornerWMMoving:
+			if s.snapMove(lParam) {
+				return 1, true
+			}
 		case cornerWMNCHitTest:
 			if hit := s.hitTest(lParam); hit != 0 {
 				return hit, true

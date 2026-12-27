@@ -273,6 +273,119 @@ func TestNativeWindowCornerDragUsesSubclassesAndRadiusCallbacks(t *testing.T) {
 	}
 }
 
+// TestNativeWindowFrameMakesClientFillOuterRectangle exercises the real
+// resizable frame Windows creates for MyGo. The old MyGo calculation left an
+// invisible left, right and bottom border; after installing our hook the
+// outer rectangle, and therefore the outline Windows drags, is exactly the
+// visible page rectangle. The rounded region installed before the frame
+// change must grow with the client too, or it keeps clipping that outer ring.
+func TestNativeWindowFrameMakesClientFillOuterRectangle(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	user32 := windows.NewLazySystemDLL("user32.dll")
+	kernel32 := windows.NewLazySystemDLL("kernel32.dll")
+	procRegisterClass := user32.NewProc("RegisterClassExW")
+	procUnregisterClass := user32.NewProc("UnregisterClassW")
+	procCreateWindow := user32.NewProc("CreateWindowExW")
+	procDestroyWindow := user32.NewProc("DestroyWindow")
+	procDefWindowProc := user32.NewProc("DefWindowProcW")
+	procGetModuleHandle := kernel32.NewProc("GetModuleHandleW")
+
+	instance, _, _ := procGetModuleHandle.Call(0)
+	wndProc := windows.NewCallback(func(hwnd, message, wParam, lParam uintptr) uintptr {
+		result, _, _ := procDefWindowProc.Call(hwnd, message, wParam, lParam)
+		return result
+	})
+	className, err := windows.UTF16PtrFromString("PushMeVisibleFrameTestWindow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	class := cornerTestWndClass{
+		size:      uint32(unsafe.Sizeof(cornerTestWndClass{})),
+		wndProc:   wndProc,
+		instance:  instance,
+		className: className,
+	}
+	if atom, _, callErr := procRegisterClass.Call(uintptr(unsafe.Pointer(&class))); atom == 0 {
+		t.Skipf("cannot register a test window class on this desktop: %v", callErr)
+	}
+	defer procUnregisterClass.Call(uintptr(unsafe.Pointer(className)), instance)
+
+	const (
+		stylePopup        = 0x80000000
+		styleCaption      = 0x00C00000
+		styleThickFrame   = 0x00040000
+		styleClipChildren = 0x02000000
+	)
+	top, _, callErr := procCreateWindow.Call(
+		0, uintptr(unsafe.Pointer(className)), 0,
+		stylePopup|styleCaption|styleThickFrame|styleClipChildren, 120, 140, 320, 320,
+		0, 0, instance, 0,
+	)
+	if top == 0 {
+		t.Skipf("cannot create a framed test window on this desktop: %v", callErr)
+	}
+	defer procDestroyWindow.Call(top)
+
+	bounds := func() (windowShapeRect, windowShapeRect) {
+		t.Helper()
+		var outer, client windowShapeRect
+		if ok, _, callErr := procWindowShapeRect.Call(top, uintptr(unsafe.Pointer(&outer))); ok == 0 {
+			t.Fatalf("GetWindowRect: %v", callErr)
+		}
+		if ok, _, callErr := procWindowShapeClientRect.Call(top, uintptr(unsafe.Pointer(&client))); ok == 0 {
+			t.Fatalf("GetClientRect: %v", callErr)
+		}
+		return outer, client
+	}
+	outerBefore, clientBefore := bounds()
+	if outerBefore.right-outerBefore.left <= clientBefore.right-clientBefore.left ||
+		outerBefore.bottom-outerBefore.top <= clientBefore.bottom-clientBefore.top {
+		t.Skipf("test window has no native resize padding to remove: outer=%+v client=%+v", outerBefore, clientBefore)
+	}
+	// This is the order used by the app: install the rounded outline while the
+	// native frame is still present, then install the visible-frame hook.
+	if err := SetWindowCornerRadius(top, 20); err != nil {
+		t.Fatalf("set initial rounded region: %v", err)
+	}
+
+	stop, err := InstallWindowRoundedFrame(top, func() int { return 20 })
+	if err != nil {
+		t.Fatalf("install visible rounded frame: %v", err)
+	}
+	defer stop()
+
+	outer, client := bounds()
+	if outer.right-outer.left != client.right-client.left || outer.bottom-outer.top != client.bottom-client.top {
+		t.Fatalf("after installing frame hook: outer=%+v client=%+v; want identical width and height", outer, client)
+	}
+	if outer.right-outer.left != 320 || outer.bottom-outer.top != 320 {
+		t.Fatalf("frame hook changed the requested outer size: outer=%+v, want 320×320", outer)
+	}
+	gdi32 := windows.NewLazySystemDLL("gdi32.dll")
+	user32Rgn := windows.NewLazySystemDLL("user32.dll")
+	procGetWindowRgn := user32Rgn.NewProc("GetWindowRgn")
+	procGetRgnBox := gdi32.NewProc("GetRgnBox")
+	rgn, _, _ := procWindowShapeRectRegion.Call(0, 0, 0, 0)
+	if rgn == 0 {
+		t.Fatal("cannot allocate a probe region for the rounded window")
+	}
+	defer procWindowShapeDelete.Call(rgn)
+	if kind, _, _ := procGetWindowRgn.Call(top, rgn); kind == 0 {
+		t.Fatal("rounded window has no window region")
+	}
+	var box windowShapeRect
+	procGetRgnBox.Call(rgn, uintptr(unsafe.Pointer(&box)))
+	if box.left != 0 || box.top != 0 || box.right != 320 || box.bottom != 320 {
+		t.Fatalf("after installing frame hook: rounded region bounds = (%d,%d)-(%d,%d), want the full (0,0)-(320,320) client",
+			box.left, box.top, box.right, box.bottom)
+	}
+	if got := nativeWindowHitCode(0, 319, int(client.right-client.left), int(client.bottom-client.top), 96, 20); got != cornerHTBottomLeft {
+		t.Fatalf("visible bottom-left hit code = %d, want %d", got, cornerHTBottomLeft)
+	}
+}
+
 func mustCornerDragHook(t *testing.T, hwnd uintptr) *cornerDragHook {
 	t.Helper()
 	value, ok := cornerDragHooks.Load(hwnd)

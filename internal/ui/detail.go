@@ -460,14 +460,14 @@ func (p *messagePage) view() {
 			})
 		} else if m.Type == "chart" {
 			// A chart needs no article footer or scrolling. Give it a fixed
-			// breathing space inside the rounded page, then fit its square
-			// canvas to whatever rectangle the native resize leaves behind.
+			// breathing space inside the rounded page, then let its canvas
+			// follow whatever rectangle the native resize leaves behind.
 			ui.Column().Style(fillStyle, s.Background(bg), s.Padding(compactDetailPadding),
 				s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 				ui.Dynamic(func() {
 					current := p.msg.Get()
 					if current != nil && current.Type == "chart" {
-						nativeChartBlock(current.Content)
+						nativeChartBlock(current.Content, false)
 					}
 				})
 			})
@@ -616,7 +616,12 @@ type nativeChartData struct {
 	Label []string  `json:"label"`
 }
 
-func nativeChartBlock(content string) {
+// nativeChartBlock renders a chart in its layout box. Detail pages let the
+// canvas fill that box, so bar and line charts follow a free resize. The
+// dashboard passes square=true to keep its small cards square. Pie charts
+// always draw on the largest centered square: stretching them would distort
+// the circle, so they use the shorter side instead.
+func nativeChartBlock(content string, square bool) {
 	var data nativeChartData
 	if err := json.Unmarshal([]byte(content), &data); err != nil || len(data.List) == 0 {
 		ui.Text(content).Selectable().Style(s.FontSize(14), s.TextColor(s.Hex("#333333")))
@@ -626,14 +631,18 @@ func nativeChartBlock(content string) {
 		data.Label = append(data.Label, fmt.Sprintf("%d", len(data.Label)+1))
 	}
 	palette := chartSeriesColors(data)
-	ui.Box().Style(s.Width(s.Fill), s.AspectRatio(1), s.MaxHeight(s.Fill)).Label("消息图表").Draw(func(p *ui.Painter, r ui.Rect) {
-		drawLegacyChart(p, fitChartCanvas(r), data, palette)
+	chart := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
+	if square {
+		chart = ui.Box().Style(s.Width(s.Fill), s.AspectRatio(1))
+	}
+	chart.Label("消息图表").Draw(func(p *ui.Painter, r ui.Rect) {
+		drawLegacyChart(p, r, data, palette)
 	})
 }
 
 // fitChartCanvas centers the largest square that fits a chart's layout box.
-// The box may be wider than it is tall after a free side-edge resize; drawing
-// from its full width would make a square taller than the page and clip it.
+// Pie charts cannot be stretched, so their circular canvas is the shorter side
+// of a wide or tall box; the surrounding page space stays empty.
 func fitChartCanvas(r ui.Rect) ui.Rect {
 	side := min(r.W, r.H)
 	if side <= 0 {
@@ -663,7 +672,7 @@ func drawLegacyChart(p *ui.Painter, r ui.Rect, data nativeChartData, palette []s
 		chartYLabels(p, r, yAxis)
 		chartXLabels(p, r, data.Label)
 	case "pie":
-		chartPie(p, r, data.List, data.Label, palette)
+		chartPie(p, fitChartCanvas(r), data.List, data.Label, palette)
 	}
 }
 

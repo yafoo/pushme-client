@@ -72,6 +72,9 @@ func New(c *core.Core, store *setting.Store) *App {
 
 func (a *App) Install() {
 	mygo.App.SetName("PushMe")
+	if err := migrateLegacyWindowStates(); err != nil {
+		log.Printf("迁移窗口位置状态失败: %v", err)
+	}
 	// Native UI has no menu by default on Windows; clear it explicitly so no
 	// platform adds a traditional menu bar above the card UI.
 	mygo.App.SetMenu(nil)
@@ -310,8 +313,9 @@ const (
 )
 
 // windowDefaults is the single chrome configuration for every PushMe window.
-// Sizes describe the visible page, so the transparent native resize padding
-// does not make windows with different layouts report different dimensions.
+// Sizes describe the visible page. The Windows frame hook removes MyGo's
+// transparent resize padding, so the requested outer size is also the page
+// size; asking MyGo to add content padding here would enlarge the window.
 //
 // Rounded corners come from our own client-region outline, not MyGo's
 // CornerRadius option: on Windows that option asks DWM to round the window,
@@ -322,7 +326,7 @@ func windowDefaults(title string) mygo.WindowOptions {
 		Title:           title,
 		Width:           defaultWindowWidth,
 		Height:          defaultWindowHeight,
-		UseContentSize:  true,
+		UseContentSize:  false,
 		Frameless:       true,
 		DisableShadow:   true,
 		MinWidth:        280,

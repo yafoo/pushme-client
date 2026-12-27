@@ -196,7 +196,7 @@ func (p *dashboardPage) cardContent(m db.Msg) {
 			saveNoteTask(p.app.core, id, line, checked)
 		}))
 	case "chart":
-		nativeChartBlock(m.Content)
+		nativeChartBlock(m.Content, true)
 	case "echarts":
 		if v := p.web[m.ID]; v != nil {
 			ui.WebView(v).Style(s.Width(s.Fill), s.Height(170), s.Radius(3))
