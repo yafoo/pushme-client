@@ -18,6 +18,13 @@ func (a *App) rendererURL(id uint) string {
 	return "/index.html?id=" + idString(id) + "&theme=" + setting.NormalizeTheme(a.themePreference())
 }
 
+// detailRendererURL is used only by compact details. Their native page paints
+// the chosen background (including transparency), so the rich renderer must
+// not cover it with an opaque canvas of its own.
+func (a *App) detailRendererURL(id uint) string {
+	return a.rendererURL(id) + "&surface=transparent"
+}
+
 // updateRendererTheme asks an already loaded rich document to switch its
 // ECharts palette. The page also reads the query parameter at startup, so a
 // newly opened chart is correct before this call arrives.

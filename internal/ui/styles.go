@@ -7,6 +7,13 @@ import (
 	"PushMe/internal/setting"
 )
 
+const (
+	// Keep the default note and the yellow preset in sync. This soft
+	// butter-yellow leans slightly cooler than the old warm amber note paper.
+	noteColorLight = "#FFF2A6"
+	noteColorDark  = "#4A3F24"
+)
+
 var (
 	primaryColor = s.Hex("#46bc99")
 	secondary    = s.LightDark(s.Hex("#FF6633"), s.Hex("#FF8A65"))
@@ -14,7 +21,7 @@ var (
 	cardColor    = s.LightDark(s.Hex("#ffffff"), s.Hex("#24272d"))
 	cardHover    = s.LightDark(s.Hex("#f5f5f5"), s.Hex("#2e323a"))
 	borderColor  = s.LightDark(s.Hex("#dddddd"), s.Hex("#383d47"))
-	noteColor    = s.LightDark(s.Hex("#FFF8E1"), s.Hex("#332b20"))
+	noteColor    = s.LightDark(s.Hex(noteColorLight), s.Hex(noteColorDark))
 	noteInk      = s.LightDark(s.Hex("#4E342E"), s.Hex("#F2D8C9"))
 	titleInk     = s.LightDark(s.Hex("#000000"), s.Hex("#F0F2F4"))
 	bodyInk      = s.LightDark(s.Hex("#666666"), s.Hex("#C4C8CE"))

@@ -112,6 +112,8 @@ type messagePage struct {
 	rich       *ui.Signal[*mygo.WebView]
 	web        *mygo.WebView
 	confirm    *ui.Signal[bool]
+	moreOpen   *ui.Signal[bool]
+	background *ui.Signal[detailBackground]
 	pageHover  *ui.Signal[bool]
 	toolsHover *ui.Signal[bool]
 	pinned     *ui.Signal[bool]
@@ -158,6 +160,8 @@ func newMessagePage(app *App, id uint) *messagePage {
 		msg:        ui.NewSignal(&m),
 		rich:       ui.NewSignal[*mygo.WebView](nil),
 		confirm:    ui.NewSignal(false),
+		moreOpen:   ui.NewSignal(false),
+		background: ui.NewSignal(normalizeDetailBackground(state.Background)),
 		pageHover:  ui.NewSignal(false),
 		toolsHover: ui.NewSignal(false),
 		pinned:     ui.NewSignal(state.AlwaysOnTop),
@@ -204,10 +208,19 @@ func newMessagePage(app *App, id uint) *messagePage {
 		installFixedWindowShape(p.win)
 	}
 	if needsWebView(&m) {
-		v, err := p.win.NewWebView(mygo.WebViewOptions{
+		webOptions := mygo.WebViewOptions{
 			URL:             p.app.rendererURL(id),
 			BackgroundColor: richViewBackground,
-		})
+		}
+		if compact {
+			// The native page behind the WebView paints the selected color.
+			// Keep the renderer surface transparent so that color (including
+			// the transparent choice) is visible through charts and SVG/HTML.
+			webOptions.URL = p.app.detailRendererURL(id)
+			webOptions.BackgroundColor = "transparent"
+			webOptions.Transparent = true
+		}
+		v, err := p.win.NewWebView(webOptions)
 		if err != nil {
 			log.Printf("创建富内容 WebView 失败: %v", err)
 		} else {
@@ -250,10 +263,12 @@ func messageWindowOptionsFor(m db.Msg, homeWidth int) mygo.WindowOptions {
 		// Data details are transient reading panels: keep them out of the
 		// taskbar while leaving ordinary message windows unchanged.
 		opts.SkipTaskbar = true
+		opts.Transparent = true
+		opts.BackgroundColor = "transparent"
 	}
-	if m.Type == "note" {
-		opts.BackgroundColor = "light-dark(#FFF8E1, #332b20)"
-	} else {
+	if !isDataMessageType(m.Type) && m.Type == "note" {
+		opts.BackgroundColor = "light-dark(" + noteColorLight + ", " + noteColorDark + ")"
+	} else if !isDataMessageType(m.Type) {
 		opts.BackgroundColor = "light-dark(#ffffff, #24272d)"
 	}
 	return opts
@@ -399,6 +414,11 @@ func (p *messagePage) resetDetailState() {
 	}
 	p.corners.radius = defaultWindowCornerRadius
 	p.corners.limit = compactDetailContentSize / 2
+	if p.background == nil {
+		p.background = ui.NewSignal(detailBackgroundDefault)
+	} else {
+		p.background.Set(detailBackgroundDefault)
+	}
 	p.setPinned(false)
 	if p.geometryReset != nil {
 		p.geometryReset()
@@ -460,6 +480,7 @@ func (p *messagePage) saveDetailState(open, immediate bool) {
 	if p.pinned != nil {
 		state.AlwaysOnTop = p.pinned.Get()
 	}
+	state.Background = p.detailBackgroundSelection()
 	p.app.detailStates.set(p.id, state, immediate)
 }
 
@@ -493,7 +514,7 @@ func (p *messagePage) pageWindow() *mygo.Window { return p.win }
 // messages keep the frame's static caption above the body.
 func (p *messagePage) content() func() {
 	if m := p.msg.Peek(); m != nil && isDataMessageType(m.Type) && p.frame != nil {
-		return p.frame.wrapOverlay(p.view)
+		return p.frame.wrapOverlay(p.view, p.detailBackgroundColor)
 	}
 	if p.frame == nil {
 		return p.view
@@ -555,7 +576,13 @@ func (p *messagePage) view() {
 			saveNoteTask(p.app.core, p.id, line, checked)
 		})
 	}
-	ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(bg)).OnHover(func(in bool) {
+	background := func() s.Attr { return s.Background(bg) }
+	if isDataMessageType(m.Type) {
+		background = func() s.Attr {
+			return s.Dynamic(func() s.Attr { return s.Background(p.detailBackgroundColor()) })
+		}
+	}
+	ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), background()).OnHover(func(in bool) {
 		setFloatingHover(p.pageHover, in)
 		if !in {
 			setFloatingHover(p.toolsHover, false)
@@ -580,7 +607,7 @@ func (p *messagePage) view() {
 			// A chart needs no article footer or scrolling. Give it a fixed
 			// breathing space inside the rounded page, then let its canvas
 			// follow whatever rectangle the native resize leaves behind.
-			ui.Column().Style(fillStyle, s.Background(bg), s.Padding(compactDetailPadding),
+			ui.Column().Style(fillStyle, background(), s.Padding(compactDetailPadding),
 				s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 				ui.Dynamic(func() {
 					current := p.msg.Get()
@@ -594,7 +621,7 @@ func (p *messagePage) view() {
 			if isDataMessageType(m.Type) {
 				padding = s.Padding(compactDetailPadding)
 			}
-			ui.ScrollView().Style(fillStyle, s.Background(bg)).Children(func() {
+			ui.ScrollView().Style(fillStyle, background()).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), padding).Children(func() {
 					p.header(titleColor, dateColor)
 					// Rebuild only the message body when onEvent publishes a
@@ -609,7 +636,14 @@ func (p *messagePage) view() {
 						case "markdown", "markdata", "note":
 							markdown.View(current.Content, md)
 						case "data":
-							ui.Text(current.Content).Selectable().Style(dataValueStyle)
+							valueStyle := dataValueStyle
+							if p.detailBackgroundSelection() != detailBackgroundDefault {
+								// Green has little contrast on the warm presets and
+								// arbitrary desktop backgrounds; the theme's normal
+								// reading ink follows the chosen light/dark surface.
+								valueStyle = s.Of(dataValueStyle, s.TextColor(titleInk))
+							}
+							ui.Text(current.Content).Selectable().Style(valueStyle)
 						case "svg":
 							if doc, ok := nativeSVG(current.Content); ok {
 								nativeSVGBlock(doc)
@@ -641,6 +675,7 @@ func (p *messagePage) view() {
 		p.dataSizeHint(m)
 	})
 	p.confirmDialog()
+	p.moreDialog()
 }
 
 // dataSizeHint is a small, non-interactive pill in the exact page center. It
@@ -733,7 +768,7 @@ func (p *messagePage) floatingToolsAtScale(m *db.Msg, scale float32) {
 	if m.Type == "note" {
 		floatingDockSized(right, bottom, diameter, slot(192), p.toolsHover, func() {
 			ui.Show(p.toolsHover, func() {
-				floatingCircleSizedAt("delete", "删除消息", slot(150), diameter, iconSize, func() { p.confirm.Set(true) }).Key("delete")
+				floatingCircleSizedAt("more", "更多", slot(150), diameter, iconSize, func() { p.moreOpen.Set(true) }).Key("more")
 				floatingCircleSizedAt("edit", "编辑便签", slot(100), diameter, iconSize, func() { p.app.openNoteEditor(m.ID) }).Key("edit")
 				floatingCircleSizedAt("refresh", "重置状态", slot(50), diameter, iconSize, p.resetDetailState).Key("reset")
 			})
@@ -743,7 +778,7 @@ func (p *messagePage) floatingToolsAtScale(m *db.Msg, scale float32) {
 	}
 	floatingDockSized(right, bottom, diameter, slot(142), p.toolsHover, func() {
 		ui.Show(p.toolsHover, func() {
-			floatingCircleSizedAt("delete", "删除消息", slot(100), diameter, iconSize, func() { p.confirm.Set(true) }).Key("delete")
+			floatingCircleSizedAt("more", "更多", slot(100), diameter, iconSize, func() { p.moreOpen.Set(true) }).Key("more")
 			floatingCircleSizedAt("refresh", "重置状态", slot(50), diameter, iconSize, p.resetDetailState).Key("reset")
 		})
 		p.floatingPin(0, diameter, iconSize)

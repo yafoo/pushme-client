@@ -6,7 +6,9 @@
   const chartEl = document.getElementById("chart");
   const frame = document.getElementById("frame");
   const colorScheme = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
-  const chartBackground = { light: "#ffffff", dark: "#24272d" };
+  const transparentSurface = params.get("surface") === "transparent";
+  if (transparentSurface) document.documentElement.dataset.surface = "transparent";
+  const chartBackground = transparentSurface ? { light: "transparent", dark: "transparent" } : { light: "#ffffff", dark: "#24272d" };
   let chart = null;
   let current = null;
   let themeMode = normalizeTheme(params.get("theme"));
@@ -33,7 +35,8 @@
     // sender's option. Only the page canvas color is matched to the app.
     chart = echarts.init(chartEl, theme === "dark" ? "dark" : null);
     const rendered = Object.assign({}, option);
-    if (!rendered.backgroundColor) rendered.backgroundColor = chartBackground[theme];
+    if (transparentSurface) rendered.backgroundColor = "transparent";
+    else if (!rendered.backgroundColor) rendered.backgroundColor = chartBackground[theme];
     chart.setOption(rendered, true);
     chart.resize();
   }
@@ -82,7 +85,8 @@
     }
     if (data.type === "svg") {
       current = { type: "svg" };
-      const markup = '<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:#fff}svg{display:block;width:100%;height:auto}</style>' + data.content;
+      const canvas = transparentSurface ? "transparent" : "#fff";
+      const markup = '<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:' + canvas + '}svg{display:block;width:100%;height:auto}</style>' + data.content;
       showFrame(markup, false);
       return;
     }

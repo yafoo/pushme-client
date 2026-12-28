@@ -70,9 +70,9 @@ func TestDashboardNoteTasksHaveTightGapAndAlignedInk(t *testing.T) {
 	}, 141.5, 600)
 	baseline.Frame()
 
-	// The note card is #FFF8E1. Measure the rows containing actual glyph and
+	// The note card uses the standard note-paper yellow #FFF2A6. Measure the rows containing actual glyph and
 	// checkbox ink, rather than only the taller line boxes in the access tree.
-	background := color.RGBA{R: 255, G: 248, B: 225, A: 255}
+	background := color.RGBA{R: 0xFF, G: 0xF2, B: 0xA6, A: 255}
 	image := compact.Image()
 	for _, label := range []string{"买菜做饭", "写周报"} {
 		t.Run(label, func(t *testing.T) {

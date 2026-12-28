@@ -80,11 +80,11 @@ func (f *windowFrame) wrap(body func()) func() {
 // wrapOverlay leaves the page body under its own floating caption. Pages
 // using it must render floatingTitleBar themselves; they must not also draw a
 // static caption above the body, or two sets of window buttons will overlap.
-func (f *windowFrame) wrapOverlay(body func()) func() {
-	return f.wrapPage(body, false)
+func (f *windowFrame) wrapOverlay(body func(), background ...func() s.Color) func() {
+	return f.wrapPage(body, false, background...)
 }
 
-func (f *windowFrame) wrapPage(body func(), staticCaption bool) func() {
+func (f *windowFrame) wrapPage(body func(), staticCaption bool, background ...func() s.Color) func() {
 	return func() {
 		ctx := ui.Current()
 		applyWindowTheme(ctx, f.app.themePreference())
@@ -95,10 +95,21 @@ func (f *windowFrame) wrapPage(body func(), staticCaption bool) func() {
 				applyWindowTheme(ctx, setting.NormalizeTheme(f.app.themeMode.Get()))
 			})
 		}
+		pageBackground := func() s.Color { return pageColor }
+		if len(background) > 0 && background[0] != nil {
+			pageBackground = background[0]
+		}
+		dynamicBackground := func() s.Attr {
+			return s.Dynamic(func() s.Attr { return s.Background(pageBackground()) })
+		}
+		// MyGo's root paints the theme background unless it is styled too.
+		// Styling only the page below leaves an opaque backdrop behind a
+		// transparent data detail, so the desktop can never show through.
+		ctx.Root().Style(dynamicBackground())
 		ui.Column().Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
-			s.Background(pageColor),
+			dynamicBackground(),
 		).Children(func() {
 			if staticCaption {
 				f.titleBar()
@@ -107,7 +118,7 @@ func (f *windowFrame) wrapPage(body func(), staticCaption bool) func() {
 				s.Width(s.Fill),
 				s.Grow(1),
 				s.MinHeight(0),
-				s.Background(pageColor),
+				dynamicBackground(),
 			).Children(body)
 		})
 	}

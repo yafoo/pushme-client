@@ -26,6 +26,8 @@ func newCompactDetailTester(t *testing.T, m db.Msg) (*messagePage, *ui.Tester, *
 		msg:        ui.NewSignal(&m),
 		rich:       ui.NewSignal[*mygo.WebView](nil),
 		confirm:    ui.NewSignal(false),
+		moreOpen:   ui.NewSignal(false),
+		background: ui.NewSignal(detailBackgroundDefault),
 		pageHover:  ui.NewSignal(false),
 		toolsHover: ui.NewSignal(false),
 		pinned:     ui.NewSignal(false),
@@ -103,6 +105,9 @@ func TestDataDetailWindowOptionsAndNonDataDefaults(t *testing.T) {
 		if !opts.SkipTaskbar {
 			t.Errorf("%s detail should stay out of the taskbar", kind)
 		}
+		if !opts.Transparent || opts.BackgroundColor != "transparent" {
+			t.Errorf("%s detail should let the native page paint its background: %+v", kind, opts)
+		}
 	}
 	for _, kind := range []string{"text", "markdown", "url"} {
 		opts := messageWindowOptions(db.Msg{Type: kind})
@@ -117,8 +122,11 @@ func TestDataDetailWindowOptionsAndNonDataDefaults(t *testing.T) {
 			t.Errorf("%s detail should keep its taskbar button", kind)
 		}
 	}
-	if got := messageWindowOptions(db.Msg{Type: "note"}).BackgroundColor; got != "light-dark(#FFF8E1, #332b20)" {
-		t.Errorf("note background = %q, want light warm note color and dark warm note color", got)
+	if got, want := detailBackgroundColorFor(detailBackgroundDefault, "note"), noteColor; got != want {
+		t.Errorf("default note background = %v, want the standard note color %v", got, want)
+	}
+	if got, want := detailBackgroundColorFor(detailBackgroundDefault, "data"), cardColor; got != want {
+		t.Errorf("default data background = %v, want the regular card color %v", got, want)
 	}
 	for _, tc := range []struct {
 		homeWidth int
@@ -566,9 +574,9 @@ func TestDataDetailPinTogglesTopmostAndShowsState(t *testing.T) {
 	if got := accessLabelCount(tt, "置顶"); got != 1 {
 		t.Fatalf("data detail exposes %d pin buttons, want 1", got)
 	}
-	deleteRect, ok := tt.Find("删除消息")
-	if !ok || deleteRect.Y >= pin.Y {
-		t.Fatalf("floating delete = %+v, pin = %+v; delete should be above pin", deleteRect, pin)
+	moreRect, ok := tt.Find("更多")
+	if !ok || moreRect.Y >= pin.Y {
+		t.Fatalf("floating more = %+v, pin = %+v; more should be above pin", moreRect, pin)
 	}
 	outlinePixels := brightPixelsIn(tt.Image(), pin)
 	if outlinePixels == 0 {
@@ -616,8 +624,8 @@ func TestDataDetailFloatingToolsFollowHomeAnimationAndOrder(t *testing.T) {
 		kind   string
 		labels []string // top to bottom
 	}{
-		{name: "data", kind: "data", labels: []string{"删除消息", "重置状态", "置顶"}},
-		{name: "note", kind: "note", labels: []string{"删除消息", "编辑便签", "重置状态", "置顶"}},
+		{name: "data", kind: "data", labels: []string{"更多", "重置状态", "置顶"}},
+		{name: "note", kind: "note", labels: []string{"更多", "编辑便签", "重置状态", "置顶"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, tt, _ := newCompactDetailTester(t, db.Msg{
@@ -866,6 +874,7 @@ func TestDataDetailResetRestoresDefaultsAndPersists(t *testing.T) {
 	p.app = &App{detailStates: store}
 	p.corners.radius = 50
 	p.pinned.Set(true)
+	p.background.Set(detailBackgroundBlue)
 	var pinCalls []bool
 	p.pinApplier = func(on bool) { pinCalls = append(pinCalls, on) }
 	geometryResets := 0
@@ -881,6 +890,9 @@ func TestDataDetailResetRestoresDefaultsAndPersists(t *testing.T) {
 	}
 	if p.corners.radius != defaultWindowCornerRadius || p.corners.effectiveRadius() != defaultWindowCornerRadius {
 		t.Fatalf("reset radius = %d (effective %d), want default %d", p.corners.radius, p.corners.effectiveRadius(), defaultWindowCornerRadius)
+	}
+	if got := p.background.Get(); got != detailBackgroundDefault {
+		t.Fatalf("reset background = %q, want the default background", got)
 	}
 	want := dataDetailState{Open: true, Radius: defaultWindowCornerRadius, AlwaysOnTop: false}
 	if got, ok := store.get(12); !ok || got != want {

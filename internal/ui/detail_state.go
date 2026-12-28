@@ -25,9 +25,10 @@ const (
 // per-message StateKey; this record owns whether the window was open and its
 // appearance.
 type dataDetailState struct {
-	Open        bool `json:"open"`
-	Radius      int  `json:"radius"`
-	AlwaysOnTop bool `json:"alwaysOnTop"`
+	Open        bool             `json:"open"`
+	Radius      int              `json:"radius"`
+	AlwaysOnTop bool             `json:"alwaysOnTop"`
+	Background  detailBackground `json:"background,omitempty"`
 }
 
 func defaultDataDetailState() dataDetailState {
@@ -87,8 +88,9 @@ func newDetailStateStore(path string) *detailStateStore {
 	for key, state := range loaded.DataDetails {
 		if state.Radius < 0 {
 			state.Radius = 0
-			loaded.DataDetails[key] = state
 		}
+		state.Background = normalizeDetailBackground(state.Background)
+		loaded.DataDetails[key] = state
 	}
 	s.value = loaded
 	return s
@@ -107,6 +109,7 @@ func (s *detailStateStore) set(id uint, state dataDetailState, immediate bool) {
 	if state.Radius < 0 {
 		state.Radius = 0
 	}
+	state.Background = normalizeDetailBackground(state.Background)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.value.DataDetails == nil {
