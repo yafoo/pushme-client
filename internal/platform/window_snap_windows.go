@@ -6,11 +6,25 @@ import (
 	"unsafe"
 )
 
-const cornerWMMoving = 0x0216
+const (
+	cornerWMMoving                  = 0x0216
+	windowSnapMonitorDefaultNearest = 2
+)
+
+// windowSnapMonitorInfo mirrors MONITORINFO. Its layout must match the native
+// structure because GetMonitorInfoW writes directly into it.
+type windowSnapMonitorInfo struct {
+	size    uint32
+	monitor windowSnapRect
+	work    windowSnapRect
+	flags   uint32
+}
 
 var (
-	procWindowSnapVisible = cornerDragUser32.NewProc("IsWindowVisible")
-	procWindowSnapIconic  = cornerDragUser32.NewProc("IsIconic")
+	procWindowSnapVisible      = cornerDragUser32.NewProc("IsWindowVisible")
+	procWindowSnapIconic       = cornerDragUser32.NewProc("IsIconic")
+	procWindowSnapMonitorFrom  = cornerDragUser32.NewProc("MonitorFromRect")
+	procWindowSnapMonitorInfoW = cornerDragUser32.NewProc("GetMonitorInfoW")
 )
 
 // snapMove adjusts the proposed rectangle in WM_MOVING. Returning the handled
@@ -58,7 +72,8 @@ func (s *cornerDragSession) snapMove(lParam uintptr) bool {
 	if value, _, _ := procWindowShapeDPI.Call(s.top); value != 0 {
 		dpi = int(value)
 	}
-	snappedVisible, changed := snapWindowRect(visible, peers, windowSnapDistanceForDPI(dpi))
+	workArea, _ := windowSnapWorkAreaFor(visible)
+	snappedVisible, changed := snapWindowRectToWorkArea(visible, peers, workArea, windowSnapDistanceForDPI(dpi))
 	if !changed {
 		return false
 	}
@@ -68,6 +83,24 @@ func (s *cornerDragSession) snapMove(lParam uintptr) bool {
 	}
 	*proposed = windowShapeRect(snappedOuter)
 	return true
+}
+
+// windowSnapWorkAreaFor returns the work area (the monitor rectangle excluding
+// taskbars and other app bars) of the display nearest to rect. Coordinates are
+// physical screen pixels, matching the WM_MOVING rectangle.
+func windowSnapWorkAreaFor(rect windowSnapRect) (windowSnapRect, bool) {
+	monitor, _, _ := procWindowSnapMonitorFrom.Call(uintptr(unsafe.Pointer(&rect)), uintptr(windowSnapMonitorDefaultNearest))
+	if monitor == 0 {
+		return windowSnapRect{}, false
+	}
+	info := windowSnapMonitorInfo{size: uint32(unsafe.Sizeof(windowSnapMonitorInfo{}))}
+	if ok, _, _ := procWindowSnapMonitorInfoW.Call(monitor, uintptr(unsafe.Pointer(&info))); ok == 0 {
+		return windowSnapRect{}, false
+	}
+	if info.work.right <= info.work.left || info.work.bottom <= info.work.top {
+		return windowSnapRect{}, false
+	}
+	return info.work, true
 }
 
 // windowSnapVisibleRectOf returns the window's visible client rectangle in

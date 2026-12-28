@@ -114,6 +114,119 @@ func TestSnapWindowRect(t *testing.T) {
 	}
 }
 
+func TestSnapWindowRectToWorkAreaEdges(t *testing.T) {
+	rect := func(left, top, right, bottom int32) windowSnapRect {
+		return windowSnapRect{left: left, top: top, right: right, bottom: bottom}
+	}
+	workArea := rect(0, 0, 1920, 1040)
+	cases := []struct {
+		name     string
+		moving   windowSnapRect
+		peers    []windowSnapRect
+		workArea windowSnapRect
+		distance int32
+		want     windowSnapRect
+		changed  bool
+	}{
+		{
+			name: "left edge from inside", moving: rect(8, 200, 308, 400), workArea: workArea, distance: 12,
+			want: rect(0, 200, 300, 400), changed: true,
+		},
+		{
+			name: "left edge from outside", moving: rect(-7, 200, 293, 400), workArea: workArea, distance: 12,
+			want: rect(0, 200, 300, 400), changed: true,
+		},
+		{
+			name: "right edge from inside", moving: rect(1612, 200, 1912, 400), workArea: workArea, distance: 12,
+			want: rect(1620, 200, 1920, 400), changed: true,
+		},
+		{
+			name: "right edge from outside", moving: rect(1626, 200, 1926, 400), workArea: workArea, distance: 12,
+			want: rect(1620, 200, 1920, 400), changed: true,
+		},
+		{
+			name: "top edge", moving: rect(300, 9, 500, 209), workArea: workArea, distance: 12,
+			want: rect(300, 0, 500, 200), changed: true,
+		},
+		{
+			name: "bottom work area edge above taskbar", moving: rect(300, 835, 500, 1035), workArea: workArea, distance: 12,
+			want: rect(300, 840, 500, 1040), changed: true,
+		},
+		{
+			name: "bottom edge from outside", moving: rect(300, 846, 500, 1046), workArea: workArea, distance: 12,
+			want: rect(300, 840, 500, 1040), changed: true,
+		},
+		{
+			name: "corner snaps both axes", moving: rect(1712, 832, 1912, 1032), workArea: workArea, distance: 12,
+			want: rect(1720, 840, 1920, 1040), changed: true,
+		},
+		{
+			name: "edge beyond threshold", moving: rect(13, 200, 313, 400), workArea: workArea, distance: 12,
+			want: rect(13, 200, 313, 400),
+		},
+		{
+			name: "edge exactly at threshold", moving: rect(12, 200, 312, 400), workArea: workArea, distance: 12,
+			want: rect(0, 200, 300, 400), changed: true,
+		},
+		{
+			name: "zero distance disables edge snapping", moving: rect(8, 200, 308, 400), workArea: workArea, distance: 0,
+			want: rect(8, 200, 308, 400),
+		},
+		{
+			name: "zero work area disables edge snapping", moving: rect(8, 200, 308, 400), distance: 12,
+			want: rect(8, 200, 308, 400),
+		},
+		{
+			name: "negative coordinates on another monitor", moving: rect(-1912, 200, -1612, 400),
+			workArea: rect(-1920, 0, 0, 1040), distance: 12,
+			want: rect(-1920, 200, -1620, 400), changed: true,
+		},
+		{
+			name: "already aligned left is not pulled to right edge", moving: rect(0, 200, 1915, 400),
+			workArea: workArea, distance: 12,
+			want: rect(0, 200, 1915, 400),
+		},
+		{
+			name: "already aligned right is not pulled to left edge", moving: rect(5, 200, 1920, 400),
+			workArea: workArea, distance: 12,
+			want: rect(5, 200, 1920, 400),
+		},
+		{
+			name: "nearer peer snap wins over work area edge", moving: rect(8, 200, 208, 400),
+			peers: []windowSnapRect{rect(211, 200, 411, 400)}, workArea: workArea, distance: 12,
+			want: rect(11, 200, 211, 400), changed: true,
+		},
+		{
+			name: "nearer work area edge wins over peer snap", moving: rect(8, 200, 208, 400),
+			peers: []windowSnapRect{rect(218, 200, 418, 400)}, workArea: workArea, distance: 12,
+			want: rect(0, 200, 200, 400), changed: true,
+		},
+		{
+			name: "flush neighbor wins tie with work area edge", moving: rect(8, 200, 208, 400),
+			peers: []windowSnapRect{rect(216, 200, 416, 400)}, workArea: workArea, distance: 12,
+			want: rect(16, 200, 216, 400), changed: true,
+		},
+		{
+			name: "work area edge wins tie with peer edge alignment", moving: rect(8, 200, 208, 400),
+			peers: []windowSnapRect{rect(16, 200, 400, 400)}, workArea: workArea, distance: 12,
+			want: rect(0, 200, 200, 400), changed: true,
+		},
+		{
+			name: "work area edge and peer snap combine on separate axes", moving: rect(8, 100, 208, 250),
+			peers: []windowSnapRect{rect(100, 260, 300, 400)}, workArea: workArea, distance: 12,
+			want: rect(0, 110, 200, 260), changed: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, changed := snapWindowRectToWorkArea(tc.moving, tc.peers, tc.workArea, tc.distance)
+			if got != tc.want || changed != tc.changed {
+				t.Fatalf("snapWindowRectToWorkArea() = %+v, %v; want %+v, %v", got, changed, tc.want, tc.changed)
+			}
+		})
+	}
+}
+
 func TestWindowSnapDistanceScalesWithDPI(t *testing.T) {
 	for dpi, want := range map[int]int32{0: 12, 96: 12, 120: 15, 144: 18, 192: 24} {
 		if got := windowSnapDistanceForDPI(dpi); got != want {
