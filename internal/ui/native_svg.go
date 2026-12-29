@@ -76,5 +76,9 @@ func nativeSVGBlock(doc *ui.SVG) {
 		return
 	}
 	w, h := doc.Size()
-	ui.Image(doc).Label("SVG 消息").Style(s.Width(s.Fill), s.AspectRatio(w/h))
+	// Image gives itself the SVG's intrinsic height as a base style. Replace
+	// that height with Auto as well as setting the ratio: otherwise the image
+	// keeps its full intrinsic height when the width shrinks, and the fitted
+	// picture is centered in a tall empty box.
+	ui.Image(doc).Label("SVG 消息").Style(s.Width(s.Fill), s.Height(s.Auto), s.AspectRatio(w/h))
 }

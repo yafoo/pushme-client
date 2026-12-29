@@ -202,6 +202,33 @@ func TestCompactChartFitsContentWithoutScrolling(t *testing.T) {
 	}
 }
 
+// A wide SVG must follow the page's available width without keeping its
+// intrinsic pixel height. Otherwise the fitted picture is centered in a tall
+// empty box, below the visible area of a compact window.
+func TestCompactSVGScalesItsHeightWithAvailableWidth(t *testing.T) {
+	content := `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="528"><rect width="1080" height="528" fill="#111827"/></svg>`
+	_, tt, _ := newCompactDetailTester(t, db.Msg{
+		ID: 12, Type: "svg", Title: "DSH Token 消耗", Date: "2026-12-29 11:04:12", Content: content,
+	})
+	bounds, ok := tt.Find("SVG 消息")
+	if !ok {
+		t.Fatalf("SVG was not rendered: %q", tt.Texts())
+	}
+	wantWidth := float32(compactDetailContentSize - 2*compactDetailPadding)
+	wantHeight := wantWidth * 528 / 1080
+	if math.Abs(float64(bounds.W-wantWidth)) > 0.01 || math.Abs(float64(bounds.H-wantHeight)) > 0.01 {
+		t.Fatalf("compact SVG bounds = %+v, want %.2f×%.2f (available width at its intrinsic ratio)", bounds, wantWidth, wantHeight)
+	}
+	if bounds.X != compactDetailPadding || bounds.Y != compactDetailPadding {
+		t.Fatalf("compact SVG starts at (%v,%v), want padding (%d,%d)", bounds.X, bounds.Y, compactDetailPadding, compactDetailPadding)
+	}
+	img := tt.Image()
+	pixel := img.RGBAAt(int(bounds.X)+8, int(bounds.Y)+8)
+	if pixel.R != 0x11 || pixel.G != 0x18 || pixel.B != 0x27 {
+		t.Fatalf("SVG picture at top-left of its layout box = %#v, want its dark #111827 fill; the picture is not visible where the layout says it is", pixel)
+	}
+}
+
 // Free side-edge resizing can make the detail wide or tall. A bar or line
 // chart must follow the padded page rectangle instead of staying square or
 // being clipped by the rounded window region.
