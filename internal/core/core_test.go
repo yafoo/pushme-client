@@ -12,10 +12,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"PushMe/constant"
 	db "PushMe/internal/models"
 	dbMsg "PushMe/internal/models/msg"
 	"PushMe/internal/setting"
@@ -536,38 +539,327 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestCheckVersionParsesUpdateResponse(t *testing.T) {
+func versionHTTPResponse(t *testing.T, status int, body string, finalURL string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, finalURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &http.Response{
+		StatusCode: status,
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Header:     make(http.Header),
+		Request:    req,
+	}
+}
+
+func giteeReleaseJSON(t *testing.T, tag string, manifestURL string) string {
+	t.Helper()
+	assets := []map[string]string{{"name": "PushMe.exe", "browser_download_url": "https://gitee.com/yafu/pushme-client/releases/download/" + tag + "/PushMe.exe"}}
+	if manifestURL != "" {
+		assets = append(assets, map[string]string{"name": "update.json", "browser_download_url": manifestURL})
+	}
+	body, err := json.Marshal(map[string]any{"tag_name": tag, "assets": assets})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+func TestCheckVersionReadsManifestAndSelectsPlatformAsset(t *testing.T) {
 	c, _ := newTestCore(t)
 	defer c.Close()
-	var gotBody, response string
-	c.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		data, _ := io.ReadAll(r.Body)
-		gotBody = string(data)
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader(response)),
-			Header:     make(http.Header),
-		}, nil
+	const manifestURL = "https://gitee.com/yafu/pushme-client/releases/download/v99.0.0/update.json"
+	platform := runtime.GOOS + "-" + runtime.GOARCH
+	payload, err := json.Marshal(updateManifest{
+		Version: "v99.0.0",
+		Notes:   "  - 修复消息同步\n- 改进通知  ",
+		Assets: map[string]UpdateAsset{
+			platform: {
+				Size:   123456,
+				SHA256: strings.Repeat("A1", 32),
+				Mirrors: []string{
+					"https://gitee.com/yafu/pushme-client/releases/download/v99.0.0/PushMe.exe",
+					"PushMe%20portable.exe",
+				},
+			},
+			"not-this-platform": {Size: 1, SHA256: strings.Repeat("00", 32), Mirrors: []string{"https://example.invalid/other"}},
+		},
 	})
-	response = `{"update":"- 修复消息同步\n- 改进通知","version":"v4.2.0"}`
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests []string
+	c.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests = append(requests, r.URL.String())
+		if r.URL.String() == constant.GiteeLatestReleaseAPIURL {
+			if r.Method != http.MethodGet || r.Header.Get("Accept") != "application/json" {
+				t.Errorf("Gitee release request = %s Accept=%q", r.Method, r.Header.Get("Accept"))
+			}
+			return versionHTTPResponse(t, http.StatusOK, giteeReleaseJSON(t, "v99.0.0", manifestURL), constant.GiteeLatestReleaseAPIURL), nil
+		}
+		if r.URL.String() == manifestURL {
+			return versionHTTPResponse(t, http.StatusOK, string(payload), manifestURL), nil
+		}
+		t.Errorf("unexpected request %s", r.URL)
+		return versionHTTPResponse(t, http.StatusNotFound, "", r.URL.String()), nil
+	})
 	res, err := c.CheckVersion(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Update != "- 修复消息同步\n- 改进通知" || res.Version != "v4.2.0" {
+	if res.Update != "- 修复消息同步\n- 改进通知" || res.Version != "v99.0.0" || res.Asset == nil {
 		t.Fatalf("version result = %#v", res)
 	}
-	if !strings.Contains(gotBody, `"version"`) {
-		t.Fatalf("request body = %q", gotBody)
+	if res.Asset.Size != 123456 || res.Asset.SHA256 != strings.Repeat("a1", 32) {
+		t.Fatalf("asset metadata = %#v", res.Asset)
 	}
-	response = `{"update":"","version":"v4.1.0"}`
-	res, err = c.CheckVersion(context.Background())
-	if err != nil || res.Update != "" {
-		t.Fatalf("up-to-date response = %#v, %v", res, err)
+	wantMirrors := []string{
+		"https://gitee.com/yafu/pushme-client/releases/download/v99.0.0/PushMe.exe",
+		"https://gitee.com/yafu/pushme-client/releases/download/v99.0.0/PushMe%20portable.exe",
 	}
-	response = "service unavailable"
-	if _, err := c.CheckVersion(context.Background()); err == nil || !strings.Contains(err.Error(), response) {
-		t.Fatalf("plain text response error = %v", err)
+	if !reflect.DeepEqual(res.Asset.Mirrors, wantMirrors) {
+		t.Fatalf("mirrors = %#v, want Gitee first then its resolved URL %#v", res.Asset.Mirrors, wantMirrors)
+	}
+	if want := []string{constant.GiteeLatestReleaseAPIURL, manifestURL}; !reflect.DeepEqual(requests, want) {
+		t.Fatalf("requests = %#v, want Gitee release lookup then versioned manifest %#v", requests, want)
+	}
+}
+
+func TestCheckVersionFallsBackToGitHubManifest(t *testing.T) {
+	manifestURL := "https://gitee.com/yafu/pushme-client/releases/download/v99.0.0/update.json"
+	payload := `{"version":"v99.0.0","assets":{"` + runtime.GOOS + `-` + runtime.GOARCH + `":{"size":12,"sha256":"` + strings.Repeat("ab", 32) + `","mirrors":["PushMe.exe"]}}}`
+	for _, tc := range []struct {
+		name     string
+		manifest int
+		want     []string
+	}{
+		{"release listing unavailable", http.StatusNotFound, []string{constant.GiteeLatestReleaseAPIURL, constant.UpdateManifestURL}},
+		{"Gitee manifest unavailable", http.StatusOK, []string{constant.GiteeLatestReleaseAPIURL, manifestURL, constant.UpdateManifestURL}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newTestCore(t)
+			defer c.Close()
+			var calls []string
+			c.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls = append(calls, r.URL.String())
+				switch r.URL.String() {
+				case constant.GiteeLatestReleaseAPIURL:
+					if tc.manifest != http.StatusOK {
+						return versionHTTPResponse(t, tc.manifest, "", r.URL.String()), nil
+					}
+					return versionHTTPResponse(t, http.StatusOK, giteeReleaseJSON(t, "v99.0.0", manifestURL), r.URL.String()), nil
+				case manifestURL:
+					return versionHTTPResponse(t, tc.manifest, "", r.URL.String()), nil
+				case constant.UpdateManifestURL:
+					return versionHTTPResponse(t, http.StatusOK, payload, r.URL.String()), nil
+				}
+				t.Errorf("unexpected request %s", r.URL)
+				return versionHTTPResponse(t, http.StatusNotFound, "", r.URL.String()), nil
+			})
+			res, err := c.CheckVersion(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(calls, tc.want) {
+				t.Fatalf("requests = %#v, want Gitee then GitHub %#v", calls, tc.want)
+			}
+			githubMirror := strings.TrimSuffix(constant.UpdateManifestURL, "/update.json") + "/PushMe.exe"
+			if res.Version != "v99.0.0" || res.Asset == nil || !reflect.DeepEqual(res.Asset.Mirrors, []string{githubMirror}) {
+				t.Fatalf("GitHub fallback result = %#v, asset = %#v", res, res.Asset)
+			}
+		})
+	}
+}
+
+func TestCheckVersionReportsBothManifestFailures(t *testing.T) {
+	c, _ := newTestCore(t)
+	defer c.Close()
+	var calls []string
+	c.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.URL.String())
+		return versionHTTPResponse(t, http.StatusServiceUnavailable, "", r.URL.String()), nil
+	})
+	if _, err := c.CheckVersion(context.Background()); err == nil || !strings.Contains(err.Error(), "Gitee") || !strings.Contains(err.Error(), "GitHub") || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("error = %v, want both sources reported", err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("manifest requests = %#v, want both sources tried", calls)
+	}
+}
+
+func TestCheckVersionIgnoresCurrentOrOlderRelease(t *testing.T) {
+	c, _ := newTestCore(t)
+	defer c.Close()
+	for _, version := range []string{constant.AppVersion, "v1.0.0"} {
+		payload, err := json.Marshal(updateManifest{Version: version, Notes: "不应提示"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifestURL := "https://gitee.com/yafu/pushme-client/releases/download/" + version + "/update.json"
+		var calls []string
+		c.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls = append(calls, r.URL.String())
+			if r.URL.String() == constant.GiteeLatestReleaseAPIURL {
+				return versionHTTPResponse(t, http.StatusOK, giteeReleaseJSON(t, version, manifestURL), r.URL.String()), nil
+			}
+			return versionHTTPResponse(t, http.StatusOK, string(payload), r.URL.String()), nil
+		})
+		res, err := c.CheckVersion(context.Background())
+		if err != nil || res.Version != "" || res.Update != "" || res.Asset != nil {
+			t.Fatalf("version %s: result = %#v, %v", version, res, err)
+		}
+		if len(calls) != 2 {
+			t.Fatalf("version %s: Gitee requests = %#v, GitHub should not be needed", version, calls)
+		}
+	}
+}
+
+func TestCheckVersionOffersReleaseEvenWithoutNotesOrPlatformAsset(t *testing.T) {
+	c, _ := newTestCore(t)
+	defer c.Close()
+	manifestURL := "https://gitee.com/yafu/pushme-client/releases/download/v99.0.0/update.json"
+	c.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == constant.GiteeLatestReleaseAPIURL {
+			return versionHTTPResponse(t, http.StatusOK, giteeReleaseJSON(t, "v99.0.0", manifestURL), r.URL.String()), nil
+		}
+		return versionHTTPResponse(t, http.StatusOK, `{"version":"v99.0.0","assets":{"plan9-mips":{"size":12,"sha256":"`+strings.Repeat("ab", 32)+`","mirrors":["https://example.invalid/plan9"]}}}`, r.URL.String()), nil
+	})
+	res, err := c.CheckVersion(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Version != "v99.0.0" || res.Update != "" || res.Asset != nil {
+		t.Fatalf("release without platform asset = %#v", res)
+	}
+}
+
+func TestCheckVersionRejectsBrokenManifest(t *testing.T) {
+	c, _ := newTestCore(t)
+	defer c.Close()
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{http.StatusNotFound, ""},
+		{http.StatusOK, "service unavailable"},
+		{http.StatusOK, `{"version":"not-a-version"}`},
+		{http.StatusOK, `{"version":""}`},
+		{http.StatusOK, `{"version":"v99.0.0"` + strings.Repeat(" ", updateManifestLimit+1)},
+	} {
+		tc := tc
+		manifestURL := "https://gitee.com/yafu/pushme-client/releases/download/v99.0.0/update.json"
+		calls := 0
+		c.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if r.URL.String() == constant.GiteeLatestReleaseAPIURL {
+				return versionHTTPResponse(t, http.StatusOK, giteeReleaseJSON(t, "v99.0.0", manifestURL), r.URL.String()), nil
+			}
+			return versionHTTPResponse(t, tc.status, tc.body, r.URL.String()), nil
+		})
+		res, err := c.CheckVersion(context.Background())
+		if err == nil || res.Version != "" {
+			t.Fatalf("HTTP %d, %d bytes: result = %#v, err = %v", tc.status, len(tc.body), res, err)
+		}
+		if calls != 3 {
+			t.Fatalf("HTTP %d: %d requests, want Gitee listing, Gitee manifest, then GitHub manifest", tc.status, calls)
+		}
+		if !strings.Contains(err.Error(), "Gitee") || !strings.Contains(err.Error(), "GitHub") {
+			t.Fatalf("both sources should be reported: %v", err)
+		}
+		if tc.status == http.StatusNotFound && !strings.Contains(err.Error(), "404") {
+			t.Fatalf("status error = %v", err)
+		}
+	}
+}
+
+func TestGiteeLatestReleaseMustHaveSafeManifestURL(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"invalid metadata", `{`, "格式无效"},
+		{"missing manifest asset", giteeReleaseJSON(t, "v99.0.0", ""), "未附带 update.json"},
+		{"HTTP manifest asset", giteeReleaseJSON(t, "v99.0.0", "http://gitee.com/yafu/pushme-client/releases/download/v99.0.0/update.json"), "地址无效"},
+		{"other host", giteeReleaseJSON(t, "v99.0.0", "https://gitee.com.example/update.json"), "地址无效"},
+		{"userinfo", giteeReleaseJSON(t, "v99.0.0", "https://user@gitee.com/update.json"), "地址无效"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newTestCore(t)
+			defer c.Close()
+			c.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return versionHTTPResponse(t, http.StatusOK, tc.body, r.URL.String()), nil
+			})
+			if got, err := c.latestGiteeManifestURL(context.Background()); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("manifest URL = %q, error = %v; want error containing %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestUpdateAssetValidationPreservesMirrorOrder(t *testing.T) {
+	const manifestURL = "https://github.com/yafoo/pushme-client/releases/download/v5.0.0/update.json"
+	digest := strings.Repeat("ab", 32)
+	gitee := "https://gitee.com/yafu/pushme-client/releases/download/v5.0.0/PushMe.exe"
+	github := "https://github.com/yafoo/pushme-client/releases/download/v5.0.0/PushMe.exe"
+	for _, tc := range []struct {
+		name  string
+		entry UpdateAsset
+		want  []string
+	}{
+		{"gitee first and github fallback", UpdateAsset{Size: 100, SHA256: digest, Mirrors: []string{gitee, github}}, []string{gitee, github}},
+		{"relative mirror against manifest", UpdateAsset{Size: 100, SHA256: strings.ToUpper(digest), Mirrors: []string{"PushMe.exe"}}, []string{"https://github.com/yafoo/pushme-client/releases/download/v5.0.0/PushMe.exe"}},
+		{"drop unsafe entries but keep order", UpdateAsset{Size: 100, SHA256: digest, Mirrors: []string{"", "http://example.com/PushMe.exe", github, "//evil.example/PushMe.exe", "file:///tmp/PushMe.exe", "https://[invalid", gitee}}, []string{github, gitee}},
+		{"no usable mirror", UpdateAsset{Size: 100, SHA256: digest, Mirrors: []string{"", "http://example.com/PushMe.exe"}}, nil},
+		{"empty digest", UpdateAsset{Size: 100, Mirrors: []string{gitee}}, nil},
+		{"short digest", UpdateAsset{Size: 100, SHA256: digest[:62], Mirrors: []string{gitee}}, nil},
+		{"non-hex digest", UpdateAsset{Size: 100, SHA256: strings.Repeat("zz", 32), Mirrors: []string{gitee}}, nil},
+		{"zero size", UpdateAsset{Size: 0, SHA256: digest, Mirrors: []string{gitee}}, nil},
+		{"too large", UpdateAsset{Size: maxUpdateBytes + 1, SHA256: digest, Mirrors: []string{gitee}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assets := map[string]UpdateAsset{"windows-amd64": tc.entry}
+			got := updateAsset(assets, "windows", "amd64", manifestURL)
+			if tc.want == nil {
+				if got != nil {
+					t.Fatalf("asset = %#v, want rejected", got)
+				}
+				return
+			}
+			if got == nil || !reflect.DeepEqual(got.Mirrors, tc.want) {
+				t.Fatalf("asset = %#v, want ordered mirrors %#v", got, tc.want)
+			}
+			if got.SHA256 != strings.ToLower(tc.entry.SHA256) || got.Size != tc.entry.Size {
+				t.Fatalf("asset metadata = %#v", got)
+			}
+		})
+	}
+}
+
+func TestCompareReleaseVersions(t *testing.T) {
+	for _, tc := range []struct {
+		left, right string
+		want        int
+		valid       bool
+	}{
+		{"v5.0.0", "5.0.0", 0, true},
+		{"5.0.0", "4.99.99", 1, true},
+		{"5.0.0", "5.0.1", -1, true},
+		{"5.10.0", "5.9.99", 1, true},
+		{"5.0.0-beta.1", "5.0.0", -1, true},
+		{"5.0.0-beta.1", "5.0.0-alpha.9", 1, true},
+		{"5.0.0-beta.2", "5.0.0-beta.10", -1, true},
+		{"5.0.0+build.1", "5.0.0+build.2", 0, true},
+		{"", "5.0.0", 0, false},
+		{"5.0", "5.0.0", 0, false},
+		{"5.0.0-", "5.0.0", 0, false},
+		{"v5.0.x", "5.0.0", 0, false},
+	} {
+		got, valid := compareReleaseVersions(tc.left, tc.right)
+		if got != tc.want || valid != tc.valid {
+			t.Errorf("compare(%q, %q) = %d, %v; want %d, %v", tc.left, tc.right, got, valid, tc.want, tc.valid)
+		}
 	}
 }
 

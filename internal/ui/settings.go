@@ -38,8 +38,6 @@ type settingsPage struct {
 	sRepostURL, sRepostLimit, sRepostOmit          stringSignal
 	sTheme                                         stringSignal
 	certInfo                                       stringSignal
-	updateDialog                                   boolSignal
-	updateTitle, updateMessage                     stringSignal
 	messageCount                                   *ui.Signal[int]
 	clearDialog, uninstallDialog                   boolSignal
 }
@@ -85,7 +83,6 @@ func newSettingsState(app *App) *settingsPage {
 		sRepostURL: ui.NewSignal(""), sRepostLimit: ui.NewSignal(""), sRepostOmit: ui.NewSignal(""),
 		sTheme:       ui.NewSignal(setting.ThemeSystem),
 		certInfo:     ui.NewSignal(""),
-		updateDialog: ui.NewSignal(false), updateTitle: ui.NewSignal("发现新版本"), updateMessage: ui.NewSignal(""),
 		messageCount: ui.NewSignal(0), clearDialog: ui.NewSignal(false), uninstallDialog: ui.NewSignal(false),
 	}
 }
@@ -200,12 +197,7 @@ func (p *settingsPage) view() {
 				s.BorderWidth(1), s.BorderColor(borderColor), s.Radius(3)).OnClick(p.applyDefaults)
 		})
 	})
-	ui.AlertDialog(p.updateDialog, p.updateTitle, p.updateMessage,
-		ui.AlertButton{Label: "取消"},
-		ui.AlertButton{Label: "打开下载页", OnClick: func() {
-			_ = mygo.Shell.OpenExternal("https://github.com/yafoo/pushme-client/releases")
-		}},
-	)
+	p.app.renderUpdateDialogs("settings")
 	ui.AlertDialog(p.clearDialog, "清空通知消息", "该操作会清空通知消息，不会删除数据消息。\n确定清空？",
 		ui.AlertButton{Label: "取消"},
 		ui.AlertButton{Label: "清空", Destructive: true, OnClick: func() {
@@ -511,15 +503,10 @@ func (p *settingsPage) checkUpdates(silent ...bool) {
 				} else {
 					log.Printf("自动检查更新失败: %v", err)
 				}
-			case res.Update != "":
-				title := "发现新版本"
-				if res.Version != "" {
-					title += res.Version
-				}
-				p.updateTitle.Set(title)
-				p.updateMessage.Set(res.Update + "\n点击确定，打开下载链接")
+			case res.Version != "":
+				title, _ := updateDialogContent(res)
 				p.notice.Set(title)
-				p.updateDialog.Set(true)
+				p.app.showUpdateAvailable(res, "settings")
 			default:
 				if !automatic {
 					p.notice.Set("当前已是最新版本")

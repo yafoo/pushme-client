@@ -10,9 +10,15 @@ import (
 const AppDir string = "push-me"
 const AppID string = "PushMe"
 const AppName string = "PushMe"
-const AppVersion string = "v4.1.0"
+const AppVersion string = "v5.0.0"
 const AppDescription string = "PushMe，一个跨平台的消息推送工具，支持多种消息类型和插件扩展。"
-const UrlVersion string = "https://push.i-i.me/api/version"
+
+// Gitee's public release API locates the current stable tag. Gitee's
+// /releases/latest/download/... web shortcut redirects to a source archive,
+// so it must not be used as a manifest or binary download URL.
+const GiteeLatestReleaseAPIURL string = "https://gitee.com/api/v5/repos/yafu/pushme-client/releases/latest"
+const UpdateManifestURL string = "https://github.com/yafoo/pushme-client/releases/latest/download/update.json"
+const UpdateReleaseURL string = "https://github.com/yafoo/pushme-client/releases/latest"
 
 const WindowWidth int = 316
 const WindowHeight int = 539

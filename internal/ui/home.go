@@ -105,14 +105,7 @@ func (h *homeWindow) view() {
 		h.statusBar()
 		h.floatingTools()
 	})
-	if h.app.updateDialog != nil {
-		ui.AlertDialog(h.app.updateDialog, h.app.updateTitle, h.app.updateMessage,
-			ui.AlertButton{Label: "取消"},
-			ui.AlertButton{Label: "打开下载页", OnClick: func() {
-				_ = mygo.Shell.OpenExternal("https://github.com/yafoo/pushme-client/releases")
-			}},
-		)
-	}
+	h.app.renderUpdateDialogs("home")
 }
 
 func (h *homeWindow) messageRow(m db.Msg) {

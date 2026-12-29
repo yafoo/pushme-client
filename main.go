@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"log"
+	"os"
 
 	"PushMe/constant"
 	"PushMe/internal/core"
 	db "PushMe/internal/models"
+	"PushMe/internal/selfupdate"
 	"PushMe/internal/setting"
 	"PushMe/internal/ui"
 
@@ -15,9 +17,17 @@ import (
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+	if selfupdate.IsHelperInvocation(os.Args) {
+		if err := selfupdate.RunHelper(os.Args[1:]); err != nil {
+			log.Printf("应用更新失败: %v", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
+	selfupdate.Cleanup(constant.AppPath)
 	if err := db.InitDb(constant.DbPath); err != nil {
 		log.Fatalf("初始化数据库失败: %v", err)
 	}

@@ -11,9 +11,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"PushMe/constant"
 	"PushMe/internal/core"
 	db "PushMe/internal/models"
 	"PushMe/internal/platform"
+	"PushMe/internal/selfupdate"
 	"PushMe/internal/setting"
 
 	"github.com/egoist/mygo"
@@ -48,6 +50,23 @@ type App struct {
 
 	updateDialog               boolSignal
 	updateTitle, updateMessage stringSignal
+	updateHost                 stringSignal
+	updateOffer                boolSignal
+	updateAsset                *core.UpdateAsset
+	updateVersion              string
+
+	updateActive          bool
+	updateCancel          context.CancelFunc
+	updateRun             uint64
+	updateInstalling      bool
+	updateProgress        boolSignal
+	updateProgressMessage stringSignal
+	updateReadyDialog     boolSignal
+	updateReadyMessage    stringSignal
+	updateReadyFile       *selfupdate.Downloaded
+	updateResultDialog    boolSignal
+	updateResultTitle     stringSignal
+	updateResultMessage   stringSignal
 }
 
 func New(c *core.Core, store *setting.Store) *App {
@@ -56,16 +75,25 @@ func New(c *core.Core, store *setting.Store) *App {
 		theme = setting.NormalizeTheme(store.Get().System.Theme)
 	}
 	a := &App{
-		core:          c,
-		store:         store,
-		status:        ui.NewSignal(core.Status{}),
-		themeMode:     ui.NewSignal(theme),
-		notifications: make(chan db.Msg, 64),
-		speech:        make(chan string, 1),
-		windows:       make(map[string]childPage),
-		updateDialog:  ui.NewSignal(false),
-		updateTitle:   ui.NewSignal("发现新版本"),
-		updateMessage: ui.NewSignal(""),
+		core:                  c,
+		store:                 store,
+		status:                ui.NewSignal(core.Status{}),
+		themeMode:             ui.NewSignal(theme),
+		notifications:         make(chan db.Msg, 64),
+		speech:                make(chan string, 1),
+		windows:               make(map[string]childPage),
+		updateDialog:          ui.NewSignal(false),
+		updateTitle:           ui.NewSignal("发现新版本"),
+		updateMessage:         ui.NewSignal(""),
+		updateHost:            ui.NewSignal("home"),
+		updateOffer:           ui.NewSignal(false),
+		updateProgress:        ui.NewSignal(false),
+		updateProgressMessage: ui.NewSignal(""),
+		updateReadyDialog:     ui.NewSignal(false),
+		updateReadyMessage:    ui.NewSignal(""),
+		updateResultDialog:    ui.NewSignal(false),
+		updateResultTitle:     ui.NewSignal(""),
+		updateResultMessage:   ui.NewSignal(""),
 	}
 	if store != nil {
 		a.detailStates = newDetailStateStore(detailStatePath(store.Path()))
@@ -99,12 +127,23 @@ func (a *App) Install() {
 	mygo.App.WhenReady(a.ready)
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		a.quitting.Store(true)
+		a.cancelUpdateDownload()
+		if a.updateReadyFile != nil && !a.updateInstalling {
+			_ = selfupdate.Discard(a.updateReadyFile)
+			a.updateReadyFile = nil
+		}
 		a.persistDetailStates()
 		a.cleanupPages()
 		a.core.Close()
 	})
 	mygo.App.OnQuitCanceled(func() {
 		a.quitting.Store(false)
+		if a.updateInstalling {
+			a.updateInstalling = false
+			if a.updateReadyFile != nil {
+				a.updateReadyDialog.Set(true)
+			}
+		}
 	})
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
 		if a.tray != nil {
@@ -132,27 +171,52 @@ func (a *App) ready() {
 	a.checkUpdatesAutomatically()
 }
 
-// checkUpdatesAutomatically mirrors the original startup check: no message
-// when the version is current, but show the release notes and download action
-// when the server reports an update.
+// checkUpdatesAutomatically is silent when the version is current or the
+// network is unavailable. A newer stable release shows its notes and download.
 func (a *App) checkUpdatesAutomatically() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
 		res, err := a.core.CheckVersion(ctx)
-		if err != nil || res.Update == "" {
+		if err != nil || res.Version == "" {
 			return
 		}
-		title := "发现新版本"
-		if res.Version != "" {
-			title += res.Version
-		}
 		mygo.RunOnMain(func() {
-			a.updateTitle.Set(title)
-			a.updateMessage.Set(res.Update + "\n点击确定，打开下载链接")
-			a.updateDialog.Set(true)
+			a.showUpdateAvailable(res, "home")
 		})
 	}()
+}
+
+// updateDialogContent keeps the startup and manual checks consistent. A
+// missing platform asset is normal (for example on an unsupported system):
+// the button then opens the release page instead of guessing a download.
+func updateDialogContent(res core.VersionResult) (title, message string) {
+	title = "发现新版本"
+	if version := strings.TrimSpace(res.Version); version != "" {
+		if !strings.HasPrefix(version, "v") {
+			version = "v" + version
+		}
+		title += " " + version
+	}
+	action := "点击「立即更新」下载当前系统的版本。下载完成后会校验文件，再由你确认重启安装。"
+	if res.Asset == nil {
+		action = "当前平台暂无直接下载，点击「前往下载」在发布页选择适合的版本。"
+	}
+	if notes := strings.TrimSpace(res.Update); notes != "" {
+		message = notes + "\n\n" + action
+	} else {
+		message = action
+	}
+	return title, message
+}
+
+func (a *App) openUpdateDownload(target string) {
+	if target == "" {
+		target = constant.UpdateReleaseURL
+	}
+	if err := mygo.Shell.OpenExternal(target); err != nil {
+		log.Printf("打开版本下载链接失败: %v", err)
+	}
 }
 
 func (a *App) initTray() {
@@ -296,6 +360,9 @@ func (a *App) handlePageClosed(key string, p childPage) {
 	}
 	delete(a.windows, key)
 	p.cleanup()
+	if key == "settings" {
+		a.moveUpdateDialogsToHome()
+	}
 }
 
 func (a *App) cleanupPages() {
