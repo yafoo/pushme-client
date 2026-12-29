@@ -69,12 +69,39 @@ type ChartData struct {
 	Label []string  `json:"label"`
 }
 
-func parseChartData(str string) ChartData {
-	data := ChartData{
-		Type:  db.ChartTypeDefault, // 默认类型
-		Size:  10,                  // 默认大小
+func defaultChartData() ChartData {
+	return ChartData{
+		Type:  db.ChartTypeDefault,
+		Size:  10,
 		List:  []float64{},
 		Label: []string{},
+	}
+}
+
+func parseChartData(str string) ChartData {
+	data := defaultChartData()
+
+	// The official PushMe service converts the compact DSL into a JSON object
+	// before delivering it to local clients. Accept that canonical form as-is;
+	// treating it as DSL splits its JSON punctuation into bogus data points.
+	trimmed := strings.TrimSpace(str)
+	if strings.HasPrefix(trimmed, "{") {
+		var cloud ChartData
+		if err := json.Unmarshal([]byte(trimmed), &cloud); err == nil {
+			if cloud.Type != "" {
+				data.Type = cloud.Type
+			}
+			if cloud.Size != 0 {
+				data.Size = cloud.Size
+			}
+			if cloud.List != nil {
+				data.List = cloud.List
+			}
+			if cloud.Label != nil {
+				data.Label = cloud.Label
+			}
+			return data
+		}
 	}
 
 	parts := strings.Split(str, "::")
